@@ -176,6 +176,12 @@ pnpm tauri build
 CI runs frontend tests and builds, formatting, Clippy, Rust tests, and native
 bundle builds on Windows, macOS, and Linux.
 
+For the optional browser checks, run `pnpm test:browser` with Chrome installed.
+Set `CHROME_BIN` to the path of a Chromium executable to use it instead. The
+suite builds the frontend in memory and uses a fresh browser context per test.
+It simulates the desktop backend, terminal sessions and serial ports. It
+doesn't require a running Tauri app, a server, saved hosts or physical devices.
+
 To check keyboard focus in the native app, open a local terminal and split
 it to the right. Run `exit` in the right pane. Activate **Restart** with
 the keyboard and type a few characters without clicking. They should appear
