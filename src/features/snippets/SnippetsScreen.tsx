@@ -13,6 +13,7 @@ import {
 import { useSnippets, useSnippetMutations } from "../../hooks/useSnippets";
 import { useHosts } from "../../hooks/useHosts";
 import { useSessionStore } from "../../stores/sessionStore";
+import { acceptsSnippet, selectSnippetSession } from "./snippetTarget";
 import { useSnippetRunStore } from "../../stores/snippetRunStore";
 import type { Snippet, SnippetInput } from "../../lib/snippets";
 import { cn } from "../../lib/utils";
@@ -35,7 +36,7 @@ export function SnippetsScreen() {
   const { data: snippets } = useSnippets();
   const { data: hosts } = useHosts();
   const { create, update, remove } = useSnippetMutations();
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const session = useSessionStore(selectSnippetSession);
   const requestRun = useSnippetRunStore((s) => s.request);
 
   const [query, setQuery] = useState("");
@@ -50,7 +51,6 @@ export function SnippetsScreen() {
   }, [allHosts]);
 
   const list = (snippets ?? []).filter((s) => matches(s, query.trim()));
-  const hasTerminal = Boolean(activeSessionId);
 
   const openNew = () => {
     setEditing(null);
@@ -97,9 +97,9 @@ export function SnippetsScreen() {
           className="mb-5 h-11 w-full rounded-xl border border-border bg-raised px-4 text-sm outline-none placeholder:text-muted focus:border-accent"
         />
 
-        {!hasTerminal && (snippets?.length ?? 0) > 0 && (
+        {!session && (snippets?.length ?? 0) > 0 && (
           <div className="mb-4 rounded-md border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
-            Open a terminal to insert or run snippets.
+            Choose a connected terminal to insert or run snippets.
           </div>
         )}
 
@@ -114,7 +114,7 @@ export function SnippetsScreen() {
                 key={snippet.id}
                 snippet={snippet}
                 hostName={hostName(snippet.hostId)}
-                canRun={hasTerminal}
+                canRun={acceptsSnippet(session, snippet.hostId)}
                 onInsert={() => requestRun(snippet, "insert")}
                 onRun={() => requestRun(snippet, "run")}
                 onEdit={() => openEdit(snippet)}
@@ -173,6 +173,7 @@ function SnippetCard({
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const unavailable = hostName ? `Connect to ${hostName} first` : "Choose a connected terminal";
   const snippetActions: MenuAction[] = [
     { label: "Insert", icon: <ClipboardPaste size={14} />, disabled: !canRun, onSelect: onInsert },
     { label: "Run", icon: <Play size={14} />, disabled: !canRun, onSelect: onRun },
@@ -250,7 +251,7 @@ function SnippetCard({
           type="button"
           onClick={onInsert}
           disabled={!canRun}
-          title={canRun ? "Insert into terminal" : "Open a terminal first"}
+          title={canRun ? "Insert into terminal" : unavailable}
           className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground hover:border-accent hover:text-accent disabled:opacity-40 disabled:hover:border-border disabled:hover:text-foreground"
         >
           <ClipboardPaste size={13} /> Insert
@@ -259,7 +260,7 @@ function SnippetCard({
           type="button"
           onClick={onRun}
           disabled={!canRun}
-          title={canRun ? "Insert and run" : "Open a terminal first"}
+          title={canRun ? "Insert and run" : unavailable}
           className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-accent-foreground hover:brightness-110 disabled:opacity-40"
         >
           <Play size={13} /> Run

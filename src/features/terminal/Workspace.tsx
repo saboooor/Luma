@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { terminalManager } from "./terminalManager";
 import { useSessionStore } from "../../stores/sessionStore";
+import { useSnippetRunStore } from "../../stores/snippetRunStore";
 import { useUiStore } from "../../stores/uiStore";
 import { EmptyState } from "./EmptyState";
 import { PaneTreeView } from "./PaneTreeView";
@@ -14,12 +15,15 @@ export function Workspace() {
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const search = useUiStore((s) => s.terminalSearch);
   const newTabOpen = useUiStore((s) => s.newTabOpen);
+  const paletteOpen = useUiStore((s) => s.paletteOpen);
+  const snippetOpen = useSnippetRunStore((s) => !!s.pending || !!s.notice);
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const visible = useUiStore((s) => s.mainView === "terminal") && !newTabOpen;
 
-  // Dismissing the launcher or closing a sibling can reveal a pane that
-  // stayed mounted. In those cases no new terminal attachment requests focus.
+  // These dialogs have no trigger button to restore focus to. Wait until the
+  // last one closes, including when the palette opens a snippet prompt.
+  const canFocus = visible && !paletteOpen && !snippetOpen;
   useEffect(() => {
     // Splitting a pane, opening a session, and closing a tab can all move
     // focus without going through the tab switcher.
@@ -27,8 +31,8 @@ export function Workspace() {
     if (ui.terminalSearch && ui.terminalSearch.sessionId !== activeSessionId) {
       ui.closeTerminalSearch();
     }
-    if (visible && activeSessionId) terminalManager.focus(activeSessionId);
-  }, [visible, activeSessionId]);
+    if (canFocus && activeSessionId) terminalManager.focus(activeSessionId);
+  }, [canFocus, activeSessionId]);
 
   return (
     <div className="relative h-full min-w-0">

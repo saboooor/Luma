@@ -16,6 +16,7 @@ import {
   SquareTerminal,
   X,
 } from "lucide-react";
+import { acceptsSnippet, selectSnippetSession } from "../snippets/snippetTarget";
 import { terminalManager } from "../terminal/terminalManager";
 import { useUiStore } from "../../stores/uiStore";
 import { useSessionStore } from "../../stores/sessionStore";
@@ -211,6 +212,7 @@ function useCommands(onClose: () => void): Command[] {
   const closeTab = useSessionStore((s) => s.closeTab);
   const moveActivePaneToNext = useSessionStore((s) => s.moveActivePaneToNext);
   const activeTabId = useSessionStore((s) => s.activeTabId);
+  const snippetSession = useSessionStore(selectSnippetSession);
   const searchableSessionId = useSessionStore((s) =>
     s.activeSessionId && terminalManager.hasSession(s.activeSessionId) ? s.activeSessionId : null,
   );
@@ -353,6 +355,7 @@ function useCommands(onClose: () => void): Command[] {
     }
 
     for (const snippet of snippets ?? []) {
+      if (!acceptsSnippet(snippetSession, snippet.hostId)) continue;
       commands.push({
         id: `snippet-insert-${snippet.id}`,
         group: "Snippets",
@@ -428,6 +431,7 @@ function useCommands(onClose: () => void): Command[] {
     snippets,
     activeTabId,
     searchableSessionId,
+    snippetSession,
     onClose,
     openLocalSession,
     openSshSession,

@@ -55,6 +55,11 @@ Luma account or paid cloud service.
 - Local and remote port forwarding
 - Searchable command palette
 
+Choose a connected terminal before using **Insert** or **Run**. A snippet
+assigned to a host is available only in an SSH session for that host.
+The variable prompt names the destination. Switching panes, closing the
+terminal or reconnecting cancels the prompt without sending any text.
+
 Use the arrow keys, Home and End to move through the current file list.
 Hold Shift to select a range, or use Ctrl (Cmd on macOS) with Space to toggle
 a file. Ctrl+A or Cmd+A selects the visible rows, up to 1,000. Escape clears

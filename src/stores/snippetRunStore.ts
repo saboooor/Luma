@@ -1,11 +1,13 @@
 import { create } from "zustand";
 import {
-  extractVariables,
+  neededVariables,
   substituteVariables,
   type Snippet,
 } from "../lib/snippets";
 import { terminalManager } from "../features/terminal/terminalManager";
 import { useSessionStore } from "./sessionStore";
+import { useUiStore } from "./uiStore";
+import { sameTarget, snippetTarget, type SnippetTarget } from "../features/snippets/snippetTarget";
 
 /*
  * Coordinates snippet insertion. Both the snippets screen and the command
@@ -15,60 +17,78 @@ import { useSessionStore } from "./sessionStore";
 
 export type SnippetMode = "insert" | "run";
 
-type PendingSnippet = {
+export type PendingSnippet = {
   snippet: Snippet;
   mode: SnippetMode;
   variables: string[];
+  target: SnippetTarget;
 };
 
 type SnippetRunState = {
   /** Set while awaiting variable values; drives the prompt dialog. */
   pending: PendingSnippet | null;
-  /** True when a terminal session is focused (insert/run enabled). */
+  notice: string | null;
   request: (snippet: Snippet, mode: SnippetMode) => void;
   submit: (values: Record<string, string>) => void;
   cancel: () => void;
+  invalidate: (pending: PendingSnippet) => void;
 };
 
-/** Union of declared and referenced variables, in a stable order. */
-function neededVariables(snippet: Snippet): string[] {
-  const referenced = extractVariables(snippet.command);
-  const result = [...snippet.variables];
-  for (const name of referenced) if (!result.includes(name)) result.push(name);
-  return result;
+function currentTarget(snippet: Snippet) {
+  return snippetTarget(useSessionStore.getState(), snippet.hostId, terminalManager.currentRun);
 }
 
-function writeToActiveTerminal(command: string, mode: SnippetMode): void {
-  const sessionId = useSessionStore.getState().activeSessionId;
-  if (!sessionId) return;
+function write(target: SnippetTarget, command: string, mode: SnippetMode) {
+  const ui = useUiStore.getState();
+  ui.closeNewTab();
+  ui.closeTerminalSearch();
+  ui.showTerminal();
   if (mode === "run") {
-    terminalManager.sendInput(sessionId, command.replace(/\r?\n/g, "\r") + "\r");
+    terminalManager.sendInput(target.sessionId, command.replace(/\r?\n/g, "\r") + "\r");
   } else {
-    terminalManager.insertText(sessionId, command);
+    terminalManager.insertText(target.sessionId, command);
   }
 }
 
-export const useSnippetRunStore = create<SnippetRunState>((set) => ({
+export const useSnippetRunStore = create<SnippetRunState>((set, get) => ({
   pending: null,
+  notice: null,
 
   request: (snippet, mode) => {
-    const variables = neededVariables(snippet);
-    if (variables.length === 0) {
-      writeToActiveTerminal(snippet.command, mode);
+    const target = currentTarget(snippet);
+    if (!target) {
+      set({ pending: null, notice: "Choose a connected terminal for this snippet and try again." });
       return;
     }
-    set({ pending: { snippet, mode, variables } });
+    const variables = neededVariables(snippet);
+    if (!variables.length) {
+      if (get().pending || get().notice) set({ pending: null, notice: null });
+      write(target, snippet.command, mode);
+      return;
+    }
+    set({ pending: { snippet, mode, variables, target }, notice: null });
   },
 
   submit: (values) => {
-    set((state) => {
-      if (state.pending) {
-        const command = substituteVariables(state.pending.snippet.command, values);
-        writeToActiveTerminal(command, state.pending.mode);
-      }
-      return { pending: null };
-    });
+    const pending = get().pending;
+    if (!pending) return;
+    // A shortcut can change panes or restart a session while the prompt is
+    // open. Recheck here even if React hasn't rendered the change yet.
+    if (!sameTarget(pending.target, currentTarget(pending.snippet))) {
+      get().invalidate(pending);
+      return;
+    }
+    const command = substituteVariables(pending.snippet.command, values);
+    write(pending.target, command, pending.mode);
+    set({ pending: null });
   },
 
-  cancel: () => set({ pending: null }),
+  invalidate: (pending) => {
+    if (get().pending !== pending) return;
+    set({
+      pending: null,
+      notice: "The target terminal changed. No text was sent. Choose the snippet again to continue.",
+    });
+  },
+  cancel: () => set({ pending: null, notice: null }),
 }));

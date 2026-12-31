@@ -615,6 +615,11 @@ export const terminalManager = {
     session.run.send(`${value}\r`);
   },
 
+  currentRun(sessionId: string): symbol | undefined {
+    const session = sessions.get(sessionId);
+    if (session && !session.draining && !session.run.ended) return session.run.token;
+  },
+
   hasSession(sessionId: string): boolean {
     return sessions.has(sessionId);
   },

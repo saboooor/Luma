@@ -26,6 +26,8 @@ export function createTerminalRun(
   }
 
   return {
+    // A restart can reuse a pane ID, but must never inherit a pending prompt.
+    token: Symbol("terminal run"),
     get backendId() { return backendId; },
     get ended() { return ended; },
     attach(id: string): boolean {
