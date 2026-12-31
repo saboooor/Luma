@@ -13,7 +13,7 @@ export async function createApp() {
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"],
   });
 
-  async function open(t, { tabs = 0, active = 0, deferShells = false, hosts = [], failOnce = null } = {}) {
+  async function open(t, { tabs = 0, active = 0, deferShells = false, hosts = [], groups = [], failOnce = null } = {}) {
     const page = await browser.newPage({
       viewport: { width: 720, height: 640 },
       serviceWorkers: "block",
@@ -38,7 +38,7 @@ export async function createApp() {
       const type = { html: "text/html", css: "text/css", svg: "image/svg+xml" }[file.fileName.split(".").pop()];
       return route.fulfill({ contentType: type, body: Buffer.from(file.source) });
     });
-    await page.addInitScript(mockBackend, { tabs, active, deferShells, hosts });
+    await page.addInitScript(mockBackend, { tabs, active, deferShells, hosts, groups });
     await page.goto(origin);
     await page.locator("main").waitFor();
     return page;
@@ -49,7 +49,7 @@ export async function createApp() {
 
 // Injected before the entry point. All input ends at the fixture, even if a
 // regression requests a session. No Tauri runtime, system shell or device.
-function mockBackend({ tabs, active, deferShells, hosts }) {
+function mockBackend({ tabs, active, deferShells, hosts, groups = [] }) {
   let id = 0;
   const runs = [];
   const scans = [];
@@ -90,6 +90,7 @@ function mockBackend({ tabs, active, deferShells, hosts }) {
           if (!deferShells) return [];
           return new Promise((resolve) => { window.fixture.resolveShells = resolve; });
         case "hosts_list": return hosts;
+        case "host_groups_list": return groups;
         case "snippets_list":
           return [{
             id: "sample", name: "Sample", command: "Example {{name}}",

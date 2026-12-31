@@ -183,6 +183,16 @@ export function HostsPanel() {
     : allHosts;
   const breadcrumbs = currentGroup ? groupPath(currentGroup, allGroups) : [];
 
+  const clearSelection = () => {
+    setSelectedHostIds(new Set());
+    setDraggingHostIds([]);
+    setDropTargetId(undefined);
+  };
+  const openFolder = (id: string | null) => {
+    clearSelection();
+    setCurrentGroupId(id);
+  };
+
   const startHostDrag = (event: React.DragEvent, host: Host) => {
     const ids = selectedHostIds.has(host.id) ? [...selectedHostIds] : [host.id];
     if (!selectedHostIds.has(host.id)) setSelectedHostIds(new Set([host.id]));
@@ -219,11 +229,20 @@ export function HostsPanel() {
   };
 
   return (
-    <div className="space-y-5">
+    <div
+      className="space-y-5"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && selectedHostIds.size > 0
+          && event.currentTarget.contains(event.target as Node)) clearSelection();
+      }}
+    >
       <input
         type="search"
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => {
+          clearSelection();
+          setQuery(e.target.value);
+        }}
         placeholder="Search name, host, tag…"
         aria-label="Search hosts"
         className="h-11 w-full rounded-xl border border-border bg-raised px-4 text-sm outline-none placeholder:text-muted focus:border-accent"
@@ -277,6 +296,15 @@ export function HostsPanel() {
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
+        {selectedHostIds.size > 0 && (
+          <button
+            type="button"
+            className="ml-auto rounded-md px-2 py-1 text-xs text-muted hover:bg-raised hover:text-foreground"
+            onClick={clearSelection}
+          >
+            Clear selection ({selectedHostIds.size})
+          </button>
+        )}
       </div>
 
       {ssh && !ssh.available && (
@@ -304,10 +332,10 @@ export function HostsPanel() {
       ) : (
         <div className="space-y-6" onClick={(event) => { if (event.target === event.currentTarget) setSelectedHostIds(new Set()); }}>
           <nav className="flex items-center gap-1 text-sm text-muted" aria-label="Group path">
-            <button type="button" onClick={() => setCurrentGroupId(null)} onDragOver={(e) => { if (draggingHostIds.length) { e.preventDefault(); setDropTargetId(null); } }} onDrop={(e) => dropHosts(e, null)} className={cn("flex items-center gap-1 rounded-md px-2 py-1 hover:bg-raised hover:text-foreground", dropTargetId === null && "bg-accent/15 text-accent")}><Home size={14} /> Hosts</button>
-            {breadcrumbs.map((group) => <span key={group.id} className="flex items-center gap-1"><ChevronRight size={13} /><button type="button" onClick={() => setCurrentGroupId(group.id)} className="rounded-md px-2 py-1 hover:bg-raised hover:text-foreground">{group.name}</button></span>)}
+            <button type="button" onClick={() => openFolder(null)} onDragOver={(e) => { if (draggingHostIds.length) { e.preventDefault(); setDropTargetId(null); } }} onDrop={(e) => dropHosts(e, null)} className={cn("flex items-center gap-1 rounded-md px-2 py-1 hover:bg-raised hover:text-foreground", dropTargetId === null && "bg-accent/15 text-accent")}><Home size={14} /> Hosts</button>
+            {breadcrumbs.map((group) => <span key={group.id} className="flex items-center gap-1"><ChevronRight size={13} /><button type="button" onClick={() => openFolder(group.id)} className="rounded-md px-2 py-1 hover:bg-raised hover:text-foreground">{group.name}</button></span>)}
           </nav>
-          {childGroups.length > 0 && <section><h2 className="mb-3 text-sm font-semibold">Folders</h2><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{childGroups.map((group) => <FolderCard key={group.id} group={group} groups={allGroups} hosts={allHosts} active={dropTargetId === group.id} onOpen={() => { setCurrentGroupId(group.id); setSelectedHostIds(new Set()); }} onDragOver={(e) => { if (draggingHostIds.length) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropTargetId(group.id); } }} onDragLeave={() => setDropTargetId(undefined)} onDrop={(e) => dropHosts(e, group.id)} onRename={() => { setGroupDialogGroup(group); setGroupDialogOpen(true); }} onDelete={() => setDeletingGroup(group)} />)}</div></section>}
+          {childGroups.length > 0 && <section><h2 className="mb-3 text-sm font-semibold">Folders</h2><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{childGroups.map((group) => <FolderCard key={group.id} group={group} groups={allGroups} hosts={allHosts} active={dropTargetId === group.id} onOpen={() => openFolder(group.id)} onDragOver={(e) => { if (draggingHostIds.length) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropTargetId(group.id); } }} onDragLeave={() => setDropTargetId(undefined)} onDrop={(e) => dropHosts(e, group.id)} onRename={() => { setGroupDialogGroup(group); setGroupDialogOpen(true); }} onDelete={() => setDeletingGroup(group)} />)}</div></section>}
           <Section title={currentGroup ? "Hosts in this folder and subfolders" : "All hosts"}>{visibleHosts.length ? visibleHosts.map((host) => <HostRow key={host.id} host={host} {...rowProps} />) : <p className="col-span-full rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted">This folder is empty. Drag hosts here to add them.</p>}</Section>
         </div>
       )}
