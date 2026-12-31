@@ -5,7 +5,7 @@ import { useSessionStore } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import { cn } from "../../lib/utils";
 
-export function NewTabLauncher() {
+export function NewTabLauncher({ active }: { active: boolean }) {
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const { data: hosts = [] } = useHosts();
@@ -17,21 +17,9 @@ export function NewTabLauncher() {
   const closeNewTab = useUiStore((s) => s.closeNewTab);
   const openSerialConnect = useUiStore((s) => s.openSerialConnect);
 
-  useEffect(() => inputRef.current?.focus(), []);
-
-  // Escape dismisses the launcher regardless of what currently holds focus (the
-  // search input, a host button, or nothing). Capture phase so it fires before
-  // any focused surface handles the key and can't be swallowed en route.
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeNewTab();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [closeNewTab]);
+    if (active) inputRef.current?.focus();
+  }, [active]);
 
   const needle = query.trim().toLowerCase();
   const matchingHosts = useMemo(() => {

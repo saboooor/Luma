@@ -1,6 +1,7 @@
 import { useDeferredComponent } from "../hooks/useDeferredComponent";
 
 const screens = {
+  terminal: () => import("../features/terminal/Workspace").then((m) => m.Workspace),
   settings: () => import("../features/settings/SettingsScreen").then((m) => m.SettingsScreen),
   keychain: () => import("../features/keychain/KeychainScreen").then((m) => m.KeychainScreen),
   snippets: () => import("../features/snippets/SnippetsScreen").then((m) => m.SnippetsScreen),

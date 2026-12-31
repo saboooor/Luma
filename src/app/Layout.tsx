@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { DeferredScreen } from "./DeferredScreen";
 import { Sidebar } from "../components/Sidebar";
-import { Workspace } from "../features/terminal/Workspace";
 import { terminalManager } from "../features/terminal/terminalManager";
 import { useUiStore } from "../stores/uiStore";
 import { useSessionStore } from "../stores/sessionStore";
@@ -28,6 +27,7 @@ export function Layout() {
   // Applies the persisted theme to <html> and tracks system changes.
   useTheme();
   const mainView = useUiStore((s) => s.mainView);
+  const hasTabs = useSessionStore((s) => s.tabs.length > 0);
   const navOpen = useUiStore((s) => s.navOpen);
   const { data: settings } = useSettings();
 
@@ -163,7 +163,21 @@ export function Layout() {
     // Ctrl/Cmd+Shift+W) before the webview's default browser-accelerator
     // handling, regardless of which element currently holds focus.
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+
+    // Listen even while the launcher is loading. A dialog above it gets
+    // Escape first so closing the palette preserves a partially typed query.
+    const dismissLauncher = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      const ui = useUiStore.getState();
+      if (ui.mainView !== "terminal" || !ui.newTabOpen || ui.paletteOpen || ui.serialConnectOpen) return;
+      event.preventDefault();
+      ui.closeNewTab();
+    };
+    window.addEventListener("keydown", dismissLauncher);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keydown", dismissLauncher);
+    };
   }, []);
 
   return (
@@ -180,11 +194,13 @@ export function Layout() {
           className="flex min-w-0 flex-1 flex-col bg-background"
         >
         <div className="relative min-h-0 flex-1">
-          {/* Keep the workspace mounted (hidden) under other views so terminals
-              stay attached and refit cleanly when switching back. */}
-          <div className={mainView !== "terminal" ? "hidden" : "h-full"}>
-            <Workspace />
-          </div>
+          {/* An empty hidden workspace would mount the shell picker on Hosts.
+              Once a tab exists, keep its terminal attached under other views. */}
+          {(hasTabs || mainView === "terminal") && (
+            <div className={mainView !== "terminal" ? "hidden" : "h-full"}>
+              <DeferredScreen view="terminal" />
+            </div>
+          )}
           {mainView === "hosts" && <HostsScreen />}
           {mainView === "logs" && <SectionScreen section="logs" />}
           {mainView !== "terminal" && mainView !== "hosts" && mainView !== "logs" && (

@@ -993,8 +993,11 @@ The first stable release is complete when:
 * v0.3 items — **complete** (not yet committed) — SFTP, encrypted private-key
   sync, conflict resolution, and competing-terminal host import from Tabby and
   Electerm.
-* Frontend startup — The terminal renderer and add-ons load with the first
-  pane. A launch checks that the pane still exists before spawning its backend.
+* Frontend startup — Hosts opens without mounting the empty terminal
+  workspace or querying the shell picker. The first terminal view or restored
+  tab loads the workspace, which stays mounted while tabs exist. The renderer
+  and add-ons load with the first pane. A launch checks that the pane still
+  exists before spawning its backend.
   Host dialogs, SFTP, Settings, Keychain and Snippets load on first use.
   Identity and key lists are requested when needed. The shared session
   and transfer stores stay available while screens load. The startup test
