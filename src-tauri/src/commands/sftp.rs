@@ -76,8 +76,8 @@ pub async fn local_list(path: Option<String>) -> Result<DirectoryListing> {
 }
 
 #[tauri::command]
-pub async fn local_mkdir(path: String) -> Result<()> {
-    sftp::local_mkdir(path).await
+pub async fn local_mkdir(state: State<'_, AppState>, path: String) -> Result<()> {
+    sftp::local_mkdir(path, state.app_data_dir.clone()).await
 }
 
 #[tauri::command]
@@ -96,6 +96,7 @@ pub async fn sftp_upload(
     session_id: String,
     local_path: String,
     remote_path: String,
+    replace: Option<sftp::Replacement>,
     on_progress: Channel<TransferProgress>,
 ) -> Result<TransferStartResponse> {
     sftp::sftp_upload(
@@ -103,6 +104,7 @@ pub async fn sftp_upload(
         &session_id,
         &local_path,
         &remote_path,
+        replace,
         on_progress,
     )
     .await
@@ -115,6 +117,7 @@ pub async fn sftp_download(
     session_id: String,
     remote_path: String,
     local_path: String,
+    replace: Option<sftp::Replacement>,
     on_progress: Channel<TransferProgress>,
 ) -> Result<TransferStartResponse> {
     sftp::sftp_download(
@@ -123,6 +126,7 @@ pub async fn sftp_download(
         &remote_path,
         &local_path,
         &state.app_data_dir,
+        replace,
         on_progress,
     )
     .await

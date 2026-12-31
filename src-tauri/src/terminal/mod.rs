@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
 use crate::errors::{LumaError, Result};
 
@@ -30,6 +30,19 @@ pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
 }
 
+fn drain_output(mut reader: impl Read, mut on_data: impl FnMut(&[u8])) {
+    let mut buf = vec![0u8; READ_BUFFER_BYTES];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => on_data(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            // A closed PTY can report EIO instead of EOF on Unix.
+            Err(_) => break,
+        }
+    }
+}
+
 impl PtyManager {
     /// Spawn a shell attached to a new PTY. Output bytes are delivered on a
     /// dedicated reader thread through `on_data`; `on_exit` fires once with
@@ -39,7 +52,7 @@ impl PtyManager {
         shell: ResolvedShell,
         cols: u16,
         rows: u16,
-        mut on_data: impl FnMut(&[u8]) + Send + 'static,
+        on_data: impl FnMut(&[u8]) + Send + 'static,
         on_exit: impl FnOnce(Option<u32>) + Send + 'static,
     ) -> Result<String> {
         if shell.path.trim().is_empty() {
@@ -81,14 +94,9 @@ impl PtyManager {
             cmd.env(key, value);
         }
 
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| LumaError::Pty(format!("failed to spawn shell: {e}")))?;
-        drop(pair.slave);
-
-        let killer = child.clone_killer();
-        let mut reader = pair
+        // Reserve the pipes and both workers before launching anything. If
+        // either thread cannot start there is no child to orphan or reap.
+        let reader = pair
             .master
             .try_clone_reader()
             .map_err(|e| LumaError::Pty(format!("failed to open pty reader: {e}")))?;
@@ -98,47 +106,67 @@ impl PtyManager {
             .map_err(|e| LumaError::Pty(format!("failed to open pty writer: {e}")))?;
 
         let id = uuid::Uuid::new_v4().to_string();
-        let session = Arc::new(PtySession {
-            writer: Mutex::new(writer),
-            master: Mutex::new(pair.master),
-            killer: Mutex::new(killer),
-        });
-        self.sessions.lock().unwrap().insert(id.clone(), session);
-
-        // Waiter thread: reaps the child, then drops the session so the PTY
-        // master closes. On Windows the ConPTY reader only unblocks with EOF
-        // once the pseudo console is closed, so this ordering matters.
-        let (exit_tx, exit_rx) = std::sync::mpsc::channel::<Option<u32>>();
+        let (child_tx, child_rx) = mpsc::channel::<Box<dyn Child + Send + Sync>>();
+        let (exit_tx, exit_rx) = mpsc::channel();
         let sessions = Arc::clone(&self.sessions);
         let wait_id = id.clone();
         std::thread::Builder::new()
             .name(format!("pty-wait-{wait_id}"))
             .spawn(move || {
+                let Ok(mut child) = child_rx.recv() else {
+                    // Launch failed. Dropping exit_tx cancels the exit callback.
+                    return;
+                };
                 let code = child.wait().ok().map(|status| status.exit_code());
+                // On Windows, closing ConPTY lets the reader finish. Drop it
+                // outside the map lock so other sessions stay responsive.
+                let finished = sessions.lock().unwrap().remove(&wait_id);
+                drop(finished);
                 let _ = exit_tx.send(code);
-                sessions.lock().unwrap().remove(&wait_id);
                 tracing::info!("pty session {wait_id} exited with code {code:?}");
             })
             .map_err(|e| LumaError::Pty(format!("failed to start wait thread: {e}")))?;
 
-        // Reader thread: drains output until the PTY closes, then reports the
-        // exit code collected by the waiter.
-        let reader_id = id.clone();
+        // Keep the reader parked until launch succeeds. Closing an unused
+        // writer can itself echo bytes into the PTY on Unix.
+        let (reader_tx, reader_rx) = mpsc::channel();
         std::thread::Builder::new()
-            .name(format!("pty-reader-{reader_id}"))
+            .name(format!("pty-reader-{id}"))
             .spawn(move || {
-                let mut buf = vec![0u8; READ_BUFFER_BYTES];
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => on_data(&buf[..n]),
-                    }
+                let Ok(reader) = reader_rx.recv() else { return };
+                drain_output(reader, on_data);
+                if let Ok(code) = exit_rx.recv() {
+                    on_exit(code);
                 }
-                let code = exit_rx.recv().ok().flatten();
-                on_exit(code);
             })
             .map_err(|e| LumaError::Pty(format!("failed to start reader thread: {e}")))?;
 
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| LumaError::Pty(format!("failed to spawn shell: {e}")))?;
+        drop(pair.slave);
+
+        let session = Arc::new(PtySession {
+            writer: Mutex::new(writer),
+            master: Mutex::new(pair.master),
+            killer: Mutex::new(child.clone_killer()),
+        });
+        self.sessions.lock().unwrap().insert(id.clone(), session);
+        if let Err(mpsc::SendError(mut child)) = child_tx.send(child) {
+            let _ = self.kill(&id);
+            let _ = child.wait();
+            return Err(LumaError::Pty(
+                "pty wait thread stopped during launch".into(),
+            ));
+        }
+
+        if reader_tx.send(reader).is_err() {
+            let _ = self.kill(&id);
+            return Err(LumaError::Pty(
+                "pty reader thread stopped during launch".into(),
+            ));
+        }
         tracing::info!("spawned pty session {id} ({})", shell.path);
         Ok(id)
     }
@@ -213,7 +241,6 @@ pub fn home_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
     use std::time::Duration;
 
     fn echo_shell() -> ResolvedShell {
@@ -255,12 +282,14 @@ mod tests {
         // ConPTY starts with INHERIT_CURSOR and stalls the child until the
         // terminal answers the cursor-position query (ESC[6n). xterm.js does
         // this automatically in the app; do it manually here.
+        #[cfg(windows)]
         manager.write(&id, "\x1b[1;1R").unwrap();
 
         let code = exit_rx
             .recv_timeout(Duration::from_secs(15))
             .expect("shell did not exit in time");
         assert_eq!(code, Some(0));
+        assert!(manager.get(&id).is_err());
 
         let text = String::from_utf8_lossy(&output.lock().unwrap()).to_string();
         assert!(
@@ -271,16 +300,92 @@ mod tests {
         assert_cleaned_up(&manager);
     }
 
-    /// The waiter thread removes the session just after reporting the exit
-    /// code, so allow a short grace period.
     fn assert_cleaned_up(manager: &PtyManager) {
-        for _ in 0..100 {
-            if manager.sessions.lock().unwrap().is_empty() {
-                return;
+        assert!(manager.sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn interrupted_reads_do_not_truncate_output() {
+        struct Interrupted(u8);
+        impl Read for Interrupted {
+            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 | 3 => Err(std::io::ErrorKind::Interrupted.into()),
+                    2 | 4 => {
+                        bytes[0] = self.0;
+                        Ok(1)
+                    }
+                    5 => Err(std::io::ErrorKind::BrokenPipe.into()),
+                    _ => panic!("retried a permanent read failure"),
+                }
             }
-            std::thread::sleep(Duration::from_millis(20));
         }
-        panic!("pty session was not cleaned up after exit");
+
+        let mut seen = Vec::new();
+        drain_output(Interrupted(0), |bytes| seen.extend_from_slice(bytes));
+        assert_eq!(seen, [2, 4]);
+    }
+
+    #[test]
+    fn failed_launch_releases_workers_without_sending_callbacks() {
+        let manager = PtyManager::default();
+        let (tx, rx) = mpsc::channel();
+        let mut shell = echo_shell();
+        shell.path = std::env::temp_dir()
+            .join(uuid::Uuid::new_v4().to_string())
+            .to_string_lossy()
+            .into_owned();
+        let data_tx = tx.clone();
+        let result = manager.spawn(
+            shell,
+            80,
+            24,
+            move |_| {
+                let _ = data_tx.send("data");
+            },
+            move |_| {
+                let _ = tx.send("exit");
+            },
+        );
+        assert!(matches!(result, Err(LumaError::Pty(_))));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert_cleaned_up(&manager);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_waits_for_multiple_buffers_of_output() {
+        let manager = PtyManager::default();
+        let mut shell = echo_shell();
+        let chunk = "output".repeat(160);
+        shell.args[1] = format!(
+            "n=0; while [ $n -lt 200 ]; do printf '%s' '{chunk}'; n=$((n+1)); done; exit 17"
+        );
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let data = Arc::clone(&received);
+        let (tx, rx) = mpsc::channel();
+        manager
+            .spawn(
+                shell,
+                80,
+                24,
+                move |bytes| data.lock().unwrap().extend_from_slice(bytes),
+                move |code| {
+                    let _ = tx.send((code, received.lock().unwrap().clone()));
+                },
+            )
+            .unwrap();
+        let (code, bytes) = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        assert_eq!(code, Some(17));
+        assert_eq!(bytes.len(), chunk.len() * 200);
+        assert!(bytes
+            .chunks(chunk.len())
+            .all(|data| data == chunk.as_bytes()));
+        assert_cleaned_up(&manager);
     }
 
     #[test]

@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+import { terminalManager } from "./terminalManager";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import { EmptyState } from "./EmptyState";
@@ -14,6 +16,13 @@ export function Workspace() {
   const newTabOpen = useUiStore((s) => s.newTabOpen);
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
+  const visible = useUiStore((s) => s.mainView === "terminal") && !newTabOpen;
+
+  // Dismissing the launcher or closing a sibling can reveal a pane that
+  // stayed mounted. In those cases no new terminal attachment requests focus.
+  useEffect(() => {
+    if (visible && activeSessionId) terminalManager.focus(activeSessionId);
+  }, [visible, activeSessionId]);
 
   return (
     <div className="relative h-full min-w-0">

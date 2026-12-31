@@ -1,9 +1,11 @@
+mod active;
 mod local;
 mod transfer;
 
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use russh_sftp::client::fs::Metadata as RemoteMetadata;
 use russh_sftp::client::SftpSession;
@@ -12,7 +14,6 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
-use tokio::sync::watch;
 
 use crate::errors::{LumaError, Result};
 use crate::ssh::{
@@ -22,7 +23,9 @@ use crate::ssh::{
 use crate::vault::VaultState;
 
 pub use local::{local_delete, local_list, local_mkdir, local_rename};
-pub use transfer::{sftp_download, sftp_upload, TransferProgress, TransferStartResponse};
+pub use transfer::{
+    sftp_download, sftp_upload, Replacement, TransferProgress, TransferStartResponse,
+};
 
 const MAX_PATH_BYTES: usize = 32_768;
 const MAX_DIRECTORY_ENTRIES: usize = 20_000;
@@ -120,15 +123,10 @@ struct ActiveSession {
     _connection_config: crate::ssh::SshConnectionConfig,
 }
 
-pub(super) struct ActiveTransfer {
-    pub session_id: String,
-    pub cancel: watch::Sender<bool>,
-}
-
 #[derive(Default)]
 pub struct SftpManager {
     sessions: Arc<Mutex<SessionStore<Arc<ActiveSession>>>>,
-    pub(super) transfers: Arc<Mutex<HashMap<String, ActiveTransfer>>>,
+    transfers: active::Transfers,
 }
 
 impl SftpManager {
@@ -253,7 +251,8 @@ impl SftpManager {
             .unwrap()
             .remove(session_id)
             .ok_or_else(|| LumaError::InvalidInput("unknown SFTP session".into()))?;
-        self.cancel_session_transfers(session_id);
+        self.stop_transfers(Some(session_id), Duration::from_secs(12))
+            .await;
         let _ = session.client.close().await;
         if let Some(child) = session.child.lock().unwrap().as_mut() {
             let _ = child.start_kill();
@@ -285,30 +284,9 @@ impl SftpManager {
             .ok_or_else(|| LumaError::InvalidInput("unknown SFTP session".into()))
     }
 
-    pub fn cancel_transfer(&self, transfer_id: &str) -> Result<()> {
-        validate_identifier(transfer_id, "transferId")?;
-        let transfers = self.transfers.lock().unwrap();
-        let transfer = transfers
-            .get(transfer_id)
-            .ok_or_else(|| LumaError::InvalidInput("unknown transfer".into()))?;
-        let _ = transfer.cancel.send(true);
-        Ok(())
-    }
-
-    fn cancel_session_transfers(&self, session_id: &str) {
-        let transfers = self.transfers.lock().unwrap();
-        for transfer in transfers.values() {
-            if transfer.session_id == session_id {
-                let _ = transfer.cancel.send(true);
-            }
-        }
-    }
-
-    pub fn kill_all(&self) {
-        for (_, transfer) in self.transfers.lock().unwrap().drain() {
-            let _ = transfer.cancel.send(true);
-        }
+    pub async fn kill_all(&self) {
         let sessions = self.sessions.lock().unwrap().drain();
+        self.stop_transfers(None, Duration::from_secs(2)).await;
         for session in sessions {
             if let Some(child) = session.child.lock().unwrap().as_mut() {
                 let _ = child.start_kill();
@@ -373,11 +351,6 @@ pub async fn list(manager: &SftpManager, session_id: &str, path: &str) -> Result
             )));
         }
         let name = entry.file_name();
-        if name.contains('\0') {
-            return Err(LumaError::SftpFailed(
-                "server returned a filename containing NUL".into(),
-            ));
-        }
         let metadata = entry.metadata();
         entries.push(remote_entry(&canonical, name, metadata)?);
     }
@@ -389,18 +362,24 @@ pub async fn list(manager: &SftpManager, session_id: &str, path: &str) -> Result
     })
 }
 
+async fn ensure_remote_name_available(client: &SftpSession, path: &str) -> Result<()> {
+    use russh_sftp::client::error::Error;
+    use russh_sftp::protocol::StatusCode;
+
+    // STAT follows the final link. Only LSTAT sees a dangling directory entry.
+    match client.symlink_metadata(path).await {
+        Ok(_) => Err(LumaError::SftpFailed(
+            "remote destination already exists".into(),
+        )),
+        Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(()),
+        Err(error) => Err(remote_error(error)),
+    }
+}
+
 pub async fn mkdir(manager: &SftpManager, session_id: &str, path: &str) -> Result<()> {
     let client = manager.client(session_id)?;
     let path = validate_remote_path(path)?;
-    if client
-        .try_exists(path.clone())
-        .await
-        .map_err(remote_error)?
-    {
-        return Err(LumaError::SftpFailed(
-            "remote destination already exists".into(),
-        ));
-    }
+    ensure_remote_name_available(&client, &path).await?;
     client.create_dir(path).await.map_err(remote_error)
 }
 
@@ -408,11 +387,7 @@ pub async fn rename(manager: &SftpManager, session_id: &str, from: &str, to: &st
     let client = manager.client(session_id)?;
     let from = validate_remote_path(from)?;
     let to = validate_remote_path(to)?;
-    if client.try_exists(to.clone()).await.map_err(remote_error)? {
-        return Err(LumaError::SftpFailed(
-            "remote destination already exists".into(),
-        ));
-    }
+    ensure_remote_name_available(&client, &to).await?;
     client.rename(from, to).await.map_err(remote_error)
 }
 
@@ -498,13 +473,8 @@ async fn build_remote_delete_plan(
                 let mut child_entries = Vec::new();
                 for child in children {
                     let name = child.file_name();
-                    if name.contains('\0') {
-                        return Err(LumaError::SftpFailed(
-                            "server returned a filename containing NUL".into(),
-                        ));
-                    }
                     budget.visit(depth + 1)?;
-                    child_entries.push((join_remote_path(&path, &name), child.metadata()));
+                    child_entries.push((join_remote_path(&path, &name)?, child.metadata()));
                 }
                 stack.push(PendingDelete::RemoveDirectory(path));
                 for (child_path, child_metadata) in child_entries.into_iter().rev() {
@@ -613,8 +583,7 @@ async fn capture_stderr(mut stderr: tokio::process::ChildStderr) -> Vec<u8> {
 }
 
 fn remote_entry(parent: &str, name: String, metadata: RemoteMetadata) -> Result<FileEntry> {
-    let path = join_remote_path(parent, &name);
-    validate_remote_path(&path)?;
+    let path = join_remote_path(parent, &name)?;
     let kind = match metadata.file_type() {
         RemoteFileType::Dir => "dir",
         RemoteFileType::File => "file",
@@ -633,14 +602,16 @@ fn remote_entry(parent: &str, name: String, metadata: RemoteMetadata) -> Result<
     })
 }
 
-fn join_remote_path(parent: &str, name: &str) -> String {
-    if parent == "/" {
-        format!("/{name}")
-    } else if parent.ends_with('/') {
-        format!("{parent}{name}")
-    } else {
-        format!("{parent}/{name}")
+// A directory listing supplies a child name, never another path. Use the same
+// check when building a recursive operation as when displaying a directory.
+fn join_remote_path(parent: &str, name: &str) -> Result<String> {
+    if matches!(name, "" | "." | "..") || name.contains(['/', '\0']) {
+        return Err(LumaError::SftpFailed(
+            "server returned an invalid directory entry name".into(),
+        ));
     }
+    let separator = if parent.ends_with('/') { "" } else { "/" };
+    validate_remote_path(&format!("{parent}{separator}{name}"))
 }
 
 pub(super) fn sort_entries(entries: &mut [FileEntry]) {
@@ -675,6 +646,20 @@ mod tests {
         );
         assert!(validate_identifier("session-id", "sessionId").is_ok());
         assert!(validate_identifier(" ", "sessionId").is_err());
+    }
+
+    #[test]
+    fn remote_listing_entries_must_be_direct_children() {
+        for bad in ["", ".", "..", "nested/item", "/absolute", "bad\0name"] {
+            assert!(
+                remote_entry("/folder", bad.into(), RemoteMetadata::empty()).is_err(),
+                "{bad:?}"
+            );
+        }
+        for name in ["résumé", "literal\\name", " work "] {
+            let entry = remote_entry("/folder/", name.into(), RemoteMetadata::empty()).unwrap();
+            assert_eq!(entry.path, format!("/folder/{name}"));
+        }
     }
 
     #[test]

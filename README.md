@@ -18,11 +18,17 @@ Luma account or paid cloud service.
 - Local terminals backed by native PTYs and rendered with xterm.js
 - Automatic shell discovery plus configurable shell profiles, working
   directories, and environment variables
-- Tabs and horizontal or vertical split panes
+- Tabs and horizontal or vertical split panes. Focus a divider to resize with
+  the arrow keys, hold Shift for larger steps, or press Home or End to move
+  to either limit.
 - Terminal search, clickable links, configurable scrollback, and WebGL
   rendering where available
 - Serial terminals with selectable port and baud rate
-- Optional workspace persistence and restoration
+- Input stays in order within each pane. Restarting a terminal discards input
+  left over from its previous process. If a write fails, Luma drops queued
+  input and warns you to check the prompt before trying again.
+- Optional workspace restoration remembers the active tab and the selected
+  pane in each tab. Terminal output and scrollback stay out of the snapshot.
 
 ### SSH and host management
 
@@ -39,15 +45,55 @@ Luma account or paid cloud service.
 
 ### SFTP and productivity
 
-- Dual-pane local/remote SFTP browser
+- Dual-pane local/remote SFTP browser with a switcher for open hosts
 - Create, rename, and delete files and directories
 - Multi-file upload and download with progress, cancellation, and retry
 - Saved snippets with a parameterized snippet runner
 - Local and remote port forwarding
 - Searchable command palette
 
-Directory transfers are not implemented yet; transfer selections currently
-operate on files.
+Use the arrow keys, Home and End to move through the current file list.
+Hold Shift to select a range, or use Ctrl (Cmd on macOS) with Space to toggle
+a file. Ctrl+A or Cmd+A selects the visible rows, up to 1,000. Escape clears
+the selection. Filtering a file out of view also removes it from the selection.
+Tab moves from the focused row to its action menu.
+
+Enter a single name in New folder or Rename. Use Edit path to go to another
+directory. On Windows, Up stops at the drive or network share root. While a
+change is in progress, Hide or Escape closes the dialog and lets the change
+finish. Hiding a deletion does not cancel it.
+
+A rename needs a free destination name, including when a broken link already
+occupies the name. On Linux and macOS the filesystem checks that condition
+during the rename itself. On other platforms and remote servers, avoid having
+another application create the same name during the operation. Luma blocks
+changes to its own application data directory and refuses to rename or delete
+folders containing it.
+
+Open another SFTP host from the command palette to switch between connected
+hosts. Transfers continue when you switch views. A retry must use the original
+saved host. After reconnecting, select any existing files again to confirm
+replacement. The transfer queue remains available even while disconnected.
+
+Transfers operate on individual files. Luma checks the destination folder,
+including folders you drop files onto, and asks before replacing an existing
+regular file. Each transfer writes a temporary file alongside the destination.
+Keep enough free space for the new copy. Luma checks the old file's size and
+modification time again before replacing it. Avoid editing it during transfer
+as changes with the same size and timestamp may go undetected.
+
+On an SFTP server a replacement needs two renames. Luma temporarily moves
+the old file to a hidden `.luma-*.backup` and tries to restore it if the new
+copy cannot be put in place. If the connection drops at this point, check the
+transfer queue and the destination folder for a backup or an unfinished
+`.luma-*.part` file before retrying. Replacing a file can change ownership,
+hard links or extended permissions.
+
+During disconnect Luma cancels active copies and lets a replacement already
+in progress finish or roll back. It waits up to 12 seconds for transfer cleanup
+on disconnect and 2 seconds when quitting. A stalled server can still require
+manual recovery. Until a transfer finishes, a second transfer to the same
+local path or remote path on that saved host is blocked.
 
 ### Security, backup, and updates
 
@@ -106,6 +152,7 @@ Backend-dependent features are unavailable in that mode.
 
 ```sh
 pnpm typecheck
+pnpm test
 pnpm build
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
@@ -113,8 +160,14 @@ cargo test --manifest-path src-tauri/Cargo.toml
 pnpm tauri build
 ```
 
-CI runs the frontend build, formatting, Clippy, Rust tests, and native bundle
-builds on Windows, macOS, and Linux.
+CI runs frontend tests and builds, formatting, Clippy, Rust tests, and native
+bundle builds on Windows, macOS, and Linux.
+
+To check keyboard focus in the native app, open a local terminal and split
+it to the right. Run `exit` in the right pane. Activate **Restart** with
+the keyboard and type a few characters without clicking. They should appear
+only in the right pane. Switch panes during a restart and check that the
+selected pane keeps focus when the new shell is ready.
 
 ## Project layout
 

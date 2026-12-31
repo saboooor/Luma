@@ -7,6 +7,7 @@ import type {
 } from "../../types";
 import { useSessionStore } from "../../stores/sessionStore";
 import { PaneView } from "./PaneView";
+import { dividerRange, resizePair } from "./paneTree";
 
 /*
  * Renders a tab's split tree. Splits become flex containers whose children are
@@ -112,56 +113,89 @@ function Divider({
   index: number;
 }) {
   const resizeSplit = useSessionStore((s) => s.resizeSplit);
-  const barRef = useRef<HTMLDivElement>(null);
   const isRow = direction === "row";
+  const { pair, min, max } = dividerRange(sizes, index);
+  const drag = useRef<{
+    pointerId: number;
+    position: number;
+    pixels: number;
+    sizes: number[];
+  } | null>(null);
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const container = barRef.current?.parentElement?.parentElement;
+    if (event.button !== 0 || !event.isPrimary) return;
+    const bar = event.currentTarget;
+    const container = bar.parentElement?.parentElement;
     if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const totalPx = isRow ? rect.width : rect.height;
-    if (totalPx <= 0) return;
-
-    const startPos = isRow ? event.clientX : event.clientY;
-    const startA = sizes[index];
-    const startB = sizes[index + 1];
-    const pair = startA + startB;
-    const target = event.currentTarget;
-    target.setPointerCapture(event.pointerId);
-
-    const onMove = (moveEvent: PointerEvent) => {
-      const pos = isRow ? moveEvent.clientX : moveEvent.clientY;
-      const deltaPercent = ((pos - startPos) / totalPx) * 100;
-      const min = 8;
-      let a = startA + deltaPercent;
-      a = Math.max(min, Math.min(pair - min, a));
-      const b = pair - a;
-      const next = [...sizes];
-      next[index] = a;
-      next[index + 1] = b;
-      resizeSplit(tabId, splitId, next);
+    const extent = (node: HTMLElement) => isRow ? node.clientWidth : node.clientHeight;
+    const pixels = extent(container) - extent(bar) * (sizes.length - 1);
+    if (pixels <= 0) return;
+    event.preventDefault();
+    bar.setPointerCapture(event.pointerId);
+    drag.current = {
+      pointerId: event.pointerId,
+      position: isRow ? event.clientX : event.clientY,
+      pixels,
+      sizes,
     };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      target.releasePointerCapture?.(event.pointerId);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
   };
 
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const start = drag.current;
+    if (!start || event.pointerId !== start.pointerId || start.sizes.length !== sizes.length) return;
+    const position = isRow ? event.clientX : event.clientY;
+    const first = start.sizes[index] + ((position - start.position) / start.pixels) * 100;
+    resizeSplit(tabId, splitId, resizePair(start.sizes, index, first));
+  };
+
+  const stopDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (drag.current?.pointerId === event.pointerId) drag.current = null;
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const step = pair * (event.shiftKey ? 0.1 : 0.02);
+    let next: number;
+    switch (event.key) {
+      case isRow ? "ArrowLeft" : "ArrowUp":
+        next = sizes[index] - step;
+        break;
+      case isRow ? "ArrowRight" : "ArrowDown":
+        next = sizes[index] + step;
+        break;
+      case "Home":
+        next = min;
+        break;
+      case "End":
+        next = max;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    resizeSplit(tabId, splitId, resizePair(sizes, index, next));
+  };
+
+  const percent = (value: number) => Math.round((value / pair) * 100);
   return (
     <div
-      ref={barRef}
       role="separator"
+      tabIndex={0}
+      aria-valuemin={percent(min)}
+      aria-valuemax={percent(max)}
+      aria-valuenow={percent(sizes[index])}
       aria-orientation={isRow ? "vertical" : "horizontal"}
       aria-label="Resize panes"
       onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={stopDrag}
+      onPointerCancel={stopDrag}
+      onLostPointerCapture={stopDrag}
+      onKeyDown={onKeyDown}
       className={
         isRow
-          ? "group relative w-1 shrink-0 cursor-col-resize"
-          : "group relative h-1 shrink-0 cursor-row-resize"
+          ? "group relative w-1 shrink-0 touch-none cursor-col-resize"
+          : "group relative h-1 shrink-0 touch-none cursor-row-resize"
       }
     >
       <span

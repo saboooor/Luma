@@ -12,7 +12,8 @@ import {
   writePty,
   type ShellRef,
 } from "../../lib/terminal";
-import { spawnSsh, type SshExitPayload, type SshRemoteOsId } from "../../lib/ssh";
+import { createTerminalRun } from "./terminalRun";
+import { spawnSsh, type SshRemoteOsId } from "../../lib/ssh";
 import {
   killSerial,
   spawnSerial,
@@ -120,8 +121,10 @@ const FONT_FAMILY =
   '"Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace';
 
 type SessionCallbacks = {
+  shouldFocus: () => boolean;
   onTitle: (title: string) => void;
   onExit: (exit: SessionExit) => void;
+  onWriteFailure: () => void;
   onSearchRequested: () => void;
   onSshAuthenticated: () => void;
   /* Only the interactive credential prompt (password / private-key passphrase)
@@ -141,11 +144,10 @@ type ManagedSession = {
   term: Terminal;
   fit: FitAddon;
   search: SearchAddon;
-  backendId: string | null;
+  run: ReturnType<typeof createTerminalRun>;
+  draining: boolean;
   descriptor: SpawnDescriptor;
   callbacks: SessionCallbacks;
-  pendingInput: string[];
-  exited: boolean;
   disposed: boolean;
   sshTranscript: string;
   lastPromptSignature: string;
@@ -219,9 +221,7 @@ function installKeyHandlers(session: ManagedSession): void {
       return false;
     }
     if (mod && event.shiftKey && event.code === "KeyV") {
-      void navigator.clipboard.readText().then((text) => {
-        if (text) term.paste(text);
-      });
+      pasteClipboard(session);
       return false;
     }
     if (mod && event.shiftKey && event.code === "KeyF") {
@@ -249,10 +249,43 @@ function installKeyHandlers(session: ManagedSession): void {
   });
 }
 
-async function spawnBackend(sessionId: string): Promise<ManagedSpawnResult> {
-  const session = sessions.get(sessionId);
-  if (!session) throw new Error("unknown session");
-  const { term, descriptor } = session;
+function newRun(descriptor: SpawnDescriptor, callbacks: SessionCallbacks) {
+  return createTerminalRun(
+    (id, data) => writeBackend(descriptor, id, data),
+    callbacks.onWriteFailure,
+  );
+}
+
+function cancelResize(session: ManagedSession) {
+  if (session.resizeTimer !== null) {
+    window.clearTimeout(session.resizeTimer);
+    session.resizeTimer = null;
+  }
+}
+
+function scheduleResize(session: ManagedSession) {
+  const { run, term } = session;
+  if (!run.backendId || session.descriptor.kind === "serial") return;
+  cancelResize(session);
+  session.resizeTimer = window.setTimeout(() => {
+    session.resizeTimer = null;
+    if (!run.backendId) return;
+    // A process can exit between measuring its pane and the IPC call.
+    void resizePty(run.backendId, term.cols, term.rows).catch(() => {});
+  }, BACKEND_RESIZE_DEBOUNCE_MS);
+}
+
+function pasteClipboard(session: ManagedSession) {
+  const { run } = session;
+  if (run.ended) return;
+  void navigator.clipboard.readText().then((text) => {
+    if (text && !run.ended) session.term.paste(text);
+  }).catch(() => {});
+}
+
+async function spawnBackend(session: ManagedSession): Promise<ManagedSpawnResult | null> {
+  const { term, descriptor, run } = session;
+  const { cols, rows } = term;
   if (descriptor.kind === "ssh") {
     session.sshTranscript = "";
     session.lastPromptSignature = "";
@@ -262,8 +295,11 @@ async function spawnBackend(sessionId: string): Promise<ManagedSpawnResult> {
   }
 
   const handleData = (data: Uint8Array | string) => {
+    // Preserve any final output still in transit for this pane, but never
+    // feed a previous launch's output to its replacement.
+    if (session.disposed || session.run !== run) return;
     term.write(data);
-    if (descriptor.kind !== "ssh") return;
+    if (run.ended || descriptor.kind !== "ssh") return;
     const text = typeof data === "string" ? data : new TextDecoder().decode(data);
     session.sshTranscript = (session.sshTranscript + text).slice(-16_384);
     const readableTranscript = session.sshTranscript
@@ -284,12 +320,11 @@ async function spawnBackend(sessionId: string): Promise<ManagedSpawnResult> {
       // Keep the overlay visible until the local authentication marker settles,
       // then reveal a clean terminal and ask the remote shell to redraw.
       window.setTimeout(() => {
-        if (session.disposed || session.exited) return;
+        if (run.ended) return;
         session.sshTranscript = "";
         session.lastPromptSignature = "";
         term.clear();
-        if (session.backendId) void writePty(session.backendId, "\r");
-        else session.pendingInput.push("\r");
+        run.send("\r");
         session.callbacks.onSshAuthenticated();
       }, 750);
       return;
@@ -309,60 +344,51 @@ async function spawnBackend(sessionId: string): Promise<ManagedSpawnResult> {
     }
   };
 
+  let sawExit = false;
+  const handleExit = (exit: SessionExit) => {
+    sawExit = true;
+    if (run.ended) return;
+    cancelResize(session);
+    run.end();
+    session.callbacks.onExit(exit);
+  };
+
   let result: ManagedSpawnResult;
-  if (descriptor.kind === "serial") {
-    const spawned = await spawnSerial(
-      descriptor.config,
-      // Serial bytes flow straight into xterm.js, never through React state.
-      handleData,
-      (code) => {
-        session.exited = true;
-        session.backendId = null;
-        // Serial reports null on a clean disconnect; the store maps null/0 to
-        // the "disconnected" state (no error category).
-        session.callbacks.onExit({ code });
-      },
-    );
-    result = { sessionId: spawned.sessionId, title: spawned.portName };
-  } else if (descriptor.kind === "ssh") {
-    const spawned = await spawnSsh(
-      { hostId: descriptor.hostId, cols: term.cols, rows: term.rows },
-      handleData,
-      (payload: SshExitPayload) => {
-        session.exited = true;
-        session.backendId = null;
-        session.callbacks.onExit({
-          code: payload.code,
-          errorCategory: payload.errorCategory,
-          errorMessage: payload.errorMessage,
-        });
-      },
-      (osId, prettyName) => session.callbacks.onRemoteOs(osId, prettyName),
-    );
-    result = { sessionId: spawned.sessionId, title: spawned.title };
-  } else {
-    const spawned = await spawnPty(
-      { cols: term.cols, rows: term.rows, ref: descriptor.ref },
-      handleData,
-      (code) => {
-        session.exited = true;
-        session.backendId = null;
-        session.callbacks.onExit({ code });
-      },
-    );
-    result = { sessionId: spawned.sessionId, title: spawned.shellName };
+  try {
+    if (descriptor.kind === "serial") {
+      const spawned = await spawnSerial(descriptor.config, handleData, (code) => handleExit({ code }));
+      result = { sessionId: spawned.sessionId, title: spawned.portName };
+    } else if (descriptor.kind === "ssh") {
+      const spawned = await spawnSsh(
+        { hostId: descriptor.hostId, cols, rows },
+        handleData,
+        handleExit,
+        (osId, prettyName) => {
+          if (!run.ended) session.callbacks.onRemoteOs(osId, prettyName);
+        },
+      );
+      result = { sessionId: spawned.sessionId, title: spawned.title };
+    } else {
+      const spawned = await spawnPty(
+        { cols, rows, ref: descriptor.ref },
+        handleData,
+        (code) => handleExit({ code }),
+      );
+      result = { sessionId: spawned.sessionId, title: spawned.shellName };
+    }
+  } catch (error) {
+    if (run.ended) return null;
+    run.end();
+    throw error;
   }
 
-  if (session.disposed) {
-    // Session was closed while the backend was spawning.
-    void killBackend(descriptor, result.sessionId);
-    throw new Error("session closed");
+  // The exit channel and spawn reply arrive independently. A superseded
+  // launch may still have created a process that we need to close.
+  if (!run.attach(result.sessionId)) {
+    if (!sawExit) void killBackend(descriptor, result.sessionId).catch(() => {});
+    return null;
   }
-  session.backendId = result.sessionId;
-  session.exited = false;
-  for (const chunk of session.pendingInput.splice(0)) {
-    void writeBackend(descriptor, result.sessionId, chunk);
-  }
+  if (term.cols !== cols || term.rows !== rows) scheduleResize(session);
   return result;
 }
 
@@ -392,7 +418,7 @@ export const terminalManager = {
     sessionId: string,
     descriptor: SpawnDescriptor,
     callbacks: SessionCallbacks,
-  ): Promise<ManagedSpawnResult> {
+  ): Promise<ManagedSpawnResult | null> {
     // Resolve the configured default shell for local sessions launched without
     // an explicit ref (the + button / Ctrl+Shift+T).
     const resolved: SpawnDescriptor =
@@ -421,11 +447,10 @@ export const terminalManager = {
       term,
       fit,
       search,
-      backendId: null,
+      run: newRun(resolved, callbacks),
+      draining: false,
       descriptor: resolved,
       callbacks,
-      pendingInput: [],
-      exited: false,
       disposed: false,
       sshTranscript: "",
       lastPromptSignature: "",
@@ -438,24 +463,12 @@ export const terminalManager = {
 
     installKeyHandlers(session);
     term.onTitleChange((title) => {
-      if (title.trim()) callbacks.onTitle(title);
+      if (!session.draining && !session.disposed && title.trim()) callbacks.onTitle(title);
     });
     term.onData((data) => {
-      if (session.backendId) void writeBackend(session.descriptor, session.backendId, data);
-      else if (!session.exited) session.pendingInput.push(data);
+      if (!session.draining) session.run.send(data);
     });
-    term.onResize(({ cols, rows }) => {
-      // Serial has no cols/rows: fit the local xterm but never resize the
-      // backend (there is deliberately no serial resize command).
-      if (session.backendId && session.descriptor.kind !== "serial") {
-        if (session.resizeTimer !== null) window.clearTimeout(session.resizeTimer);
-        session.resizeTimer = window.setTimeout(() => {
-          session.resizeTimer = null;
-          if (session.disposed || session.exited || !session.backendId) return;
-          void resizePty(session.backendId, cols, rows);
-        }, BACKEND_RESIZE_DEBOUNCE_MS);
-      }
-    });
+    term.onResize(() => scheduleResize(session));
 
     const pendingHost = pendingHosts.get(sessionId);
     if (pendingHost) {
@@ -463,12 +476,7 @@ export const terminalManager = {
       this.attach(sessionId, pendingHost);
     }
 
-    try {
-      return await spawnBackend(sessionId);
-    } catch (error) {
-      if (!session.disposed) session.exited = true;
-      throw error;
-    }
+    return spawnBackend(session);
   },
 
   /** Mount the terminal into a host element (tab activation). */
@@ -490,8 +498,10 @@ export const terminalManager = {
       host.appendChild(existing);
     }
     requestAnimationFrame(() => {
+      // A later tab switch can detach or move this terminal before the frame.
+      if (session.disposed || !host.isConnected || session.term.element?.parentElement !== host) return;
       this.fitSession(sessionId);
-      session.term.focus();
+      this.focus(sessionId);
       // Re-appending a terminal element detaches and reconnects its canvases;
       // under the WebGL renderer the drawing buffer is cleared on detach, so an
       // idle session (no new output) would stay blank until it next writes.
@@ -521,7 +531,10 @@ export const terminalManager = {
   },
 
   focus(sessionId: string): void {
-    sessions.get(sessionId)?.term.focus();
+    const session = sessions.get(sessionId);
+    if (session?.term.element?.isConnected && session.callbacks.shouldFocus()) {
+      session.term.focus();
+    }
   },
 
   /** Whether the terminal currently has a text selection (drives the enabled
@@ -545,9 +558,7 @@ export const terminalManager = {
   paste(sessionId: string): void {
     const session = sessions.get(sessionId);
     if (!session) return;
-    void navigator.clipboard.readText().then((text) => {
-      if (text) session.term.paste(text);
-    });
+    pasteClipboard(session);
     session.term.focus();
   },
 
@@ -571,7 +582,7 @@ export const terminalManager = {
    * bracketed-paste-aware shells receive it as a single edit, not execution. */
   insertText(sessionId: string, text: string): void {
     const session = sessions.get(sessionId);
-    if (!session || session.exited) return;
+    if (!session || session.run.ended) return;
     session.term.paste(text);
     session.term.focus();
   },
@@ -581,8 +592,7 @@ export const terminalManager = {
   sendInput(sessionId: string, data: string): void {
     const session = sessions.get(sessionId);
     if (!session) return;
-    if (session.backendId) void writeBackend(session.descriptor, session.backendId, data);
-    else if (!session.exited) session.pendingInput.push(data);
+    session.run.send(data);
     session.term.focus();
   },
 
@@ -591,27 +601,35 @@ export const terminalManager = {
    * it goes through the store's backend preflight before spawn. */
   answerSshPrompt(sessionId: string, value: string): void {
     const session = sessions.get(sessionId);
-    if (!session || session.descriptor.kind !== "ssh") return;
+    if (!session || session.run.ended || session.descriptor.kind !== "ssh") return;
     session.lastPromptSignature = "";
     session.sshTranscript = "";
-    if (session.backendId) void writePty(session.backendId, `${value}\r`);
-    else session.pendingInput.push(`${value}\r`);
+    session.run.send(`${value}\r`);
   },
 
-  async restart(sessionId: string): Promise<ManagedSpawnResult> {
+  hasSession(sessionId: string): boolean {
+    return sessions.has(sessionId);
+  },
+
+  async restart(sessionId: string): Promise<ManagedSpawnResult | null> {
     const session = sessions.get(sessionId);
     if (!session) throw new Error("unknown session");
-    if (session.resizeTimer !== null) {
-      window.clearTimeout(session.resizeTimer);
-      session.resizeTimer = null;
-    }
-    if (session.backendId) {
-      const old = session.backendId;
-      session.backendId = null;
-      await killBackend(session.descriptor, old).catch(() => {});
-    }
+    cancelResize(session);
+    const previous = session.run.end();
+    const next = newRun(session.descriptor, session.callbacks);
+    session.run = next;
+    const closing = previous && killBackend(session.descriptor, previous).catch(() => {});
+
+    // reset() does not empty xterm's asynchronous parser queue. Wait behind
+    // old output so its title changes and cursor replies cannot cross launches.
+    session.draining = true;
+    await new Promise<void>((resolve) => session.term.write("", resolve));
+    if (next.ended) return null;
     session.term.reset();
-    return spawnBackend(sessionId);
+    session.draining = false;
+    await closing;
+    if (next.ended) return null;
+    return spawnBackend(session);
   },
 
   findNext(sessionId: string, query: string, incremental = false): void {
@@ -631,14 +649,9 @@ export const terminalManager = {
     const session = sessions.get(sessionId);
     if (!session) return;
     session.disposed = true;
-    if (session.resizeTimer !== null) {
-      window.clearTimeout(session.resizeTimer);
-      session.resizeTimer = null;
-    }
-    if (session.backendId) {
-      void killBackend(session.descriptor, session.backendId).catch(() => {});
-      session.backendId = null;
-    }
+    cancelResize(session);
+    const backendId = session.run.end();
+    if (backendId) void killBackend(session.descriptor, backendId).catch(() => {});
     session.term.dispose();
     sessions.delete(sessionId);
   },

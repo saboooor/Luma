@@ -932,17 +932,25 @@ The first stable release is complete when:
   size via formatBytes, defensive unix-seconds date, remote permissions),
   single + ctrl/shift multi-select, row context menu (Rename dialog, Delete with
   recursive checkbox for dirs, Upload/Download), and long-list capping (first
-  1000 rows + refine hint). Transfers start via the Upload/Download buttons and
+  1000 rows + refine hint). Name dialogs and transfer planning share child-name
+  checks. Each open dialog owns its pending state. Dismissing it lets the
+  operation finish without resetting a later draft. Local navigation keeps
+  Windows drive and UNC roots intact, including extended paths returned by Rust.
+  Transfers start via the Upload/Download buttons and
   via in-window HTML5 drag & drop between panes (onto a pane or a directory row);
-  files only — directory transfer is disabled with a tooltip. Overwrites are
-  confirmed against the destination pane's cached listing before starting. A
-  collapsible transfer-queue drawer (badge with active count) shows per-row
+  files only. Luma refreshes the actual destination directory before confirming
+  replacements, including drops onto unopened directories. The backend checks
+  the confirmed size and modification time, stages a sibling copy and rejects
+  unconfirmed collisions. Remote replacements use a temporary backup to
+  support rollback. A collapsible transfer drawer shows counts of active
+  transfers and issues requiring attention. Each row shows
   direction, progress bar (indeterminate when total is null), live speed, state
-  chip, Cancel while running, Retry on failed/cancelled (with an upload
-  partial-file note), and Clear finished; the queue lives in the store so it
+  chip, Cancel while running, Retry on failed/cancelled and Clear finished.
+  The queue lives in the store so it
   survives navigating away, and a TitleBar badge links back to SFTP. Disconnect
-  confirms when transfers are running (they are cancelled); a remote list failure
-  after connect marks the session errored with a Reconnect banner. Terminals are
+  asks before cancelling active transfers and gives the workers time to
+  finish or restore an in-flight replacement. A remote listing failure after
+  connect marks the session errored with a Reconnect banner. Terminals are
   untouched — transfers are backend channel-fed tasks with no polling. Listings
   go through TanStack Query (["sftp-list", sessionId, path] / ["local-list",
   path]) invalidated after mkdir/rename/delete/transfer-complete; session
@@ -976,8 +984,10 @@ The first stable release is complete when:
   graceful handling of development placeholder-key errors.
 * v0.2 "improved session restoration" and Phase 7 "crash recovery" — **complete**
   (not yet committed) — device-local, versioned `workspace.snapshot` stores tabs,
-  split-pane layout and sizes, and per-pane restore descriptors, but no terminal
-  bytes or scrollback. Writes are debounced and flushed on window close. Restore
+  the selected pane per tab, split sizes and restore descriptors. The snapshot
+  excludes terminal bytes and scrollback. Writes run one at a time, debounce
+  during normal use and flush on window close. Older version 1 snapshots open
+  on the first pane of each tab. Restore
   on launch is gated by `workspace.restoreSessions` (on by default), and failures
   are isolated per pane.
 * v0.3 items — **complete** (not yet committed) — SFTP, encrypted private-key

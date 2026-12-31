@@ -10,10 +10,8 @@ import { useSettings } from "../hooks/useSettings";
 import { useTheme } from "../hooks/useTheme";
 import { parseShellRef } from "../lib/terminal";
 import { getAllSettings } from "../lib/settings";
-import {
-  parseSnapshot,
-  startSnapshotPersistence,
-} from "../features/terminal/sessionSnapshot";
+import { parseSnapshot } from "../features/terminal/sessionSnapshot";
+import { startSnapshotPersistence } from "../features/terminal/snapshotPersistence";
 import { SETTING_KEYS } from "../types";
 import { TitleBar } from "../components/TitleBar";
 import { KeychainScreen } from "../features/keychain/KeychainScreen";
@@ -72,11 +70,13 @@ export function Layout() {
     let cancelled = false;
     let stop: (() => void) | undefined;
     void (async () => {
+      let loaded = false;
       try {
         const settings = await getAllSettings();
         const restoreEnabled =
           settings[SETTING_KEYS.restoreSessions] !== false; // default on
-        const snapshot = parseSnapshot(settings[SETTING_KEYS.workspaceSnapshot]);
+        const saved = settings[SETTING_KEYS.workspaceSnapshot];
+        const snapshot = parseSnapshot(saved);
         const alreadyOpen = useSessionStore.getState().tabs.length > 0;
         if (
           !cancelled &&
@@ -87,10 +87,12 @@ export function Layout() {
         ) {
           useSessionStore.getState().restoreFromSnapshot(snapshot);
         }
+        // Preserve unreadable or newer-version data until the workspace changes.
+        loaded = saved == null || snapshot !== null;
       } catch {
         // First run or unreadable snapshot: start clean, surface nothing.
       } finally {
-        if (!cancelled) stop = startSnapshotPersistence();
+        if (!cancelled) stop = startSnapshotPersistence(loaded);
       }
     })();
     return () => {

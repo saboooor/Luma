@@ -55,6 +55,7 @@ type SessionState = {
   openSshSession: (hostId: string, title?: string, hostname?: string) => Promise<void>;
   openSerialSession: (config: SerialConfig, title?: string) => Promise<void>;
   restartSession: (id: string) => Promise<void>;
+  dismissInputFailure: (id: string) => void;
   /** Accept the host keys shown in an SSH session's host-key preflight prompt.
    * Resolves the awaiting preflight so it trusts the scan and proceeds to spawn.
    * No-op if the session is not currently awaiting a host-key decision. */
@@ -274,6 +275,17 @@ type SetFn = (
 /** Register manager callbacks that write session metadata back into the store. */
 function makeCallbacks(set: SetFn, id: string) {
   return {
+    shouldFocus: () => {
+      const ui = useUiStore.getState();
+      return (
+        useSessionStore.getState().activeSessionId === id &&
+        ui.mainView === "terminal" &&
+        !ui.newTabOpen &&
+        !ui.terminalSearchOpen &&
+        !ui.paletteOpen &&
+        !ui.serialConnectOpen
+      );
+    },
     onTitle: (title: string) =>
       set((state) => {
         const session = state.sessions.find((candidate) => candidate.id === id);
@@ -284,6 +296,10 @@ function makeCallbacks(set: SetFn, id: string) {
     onExit: (exit: SessionExit) =>
       set((state) => ({
         sessions: patchSession(state.sessions, id, exitPatch(exit)),
+      })),
+    onWriteFailure: () =>
+      set((state) => ({
+        sessions: patchSession(state.sessions, id, { inputFailed: true }),
       })),
     onSearchRequested: () => useUiStore.getState().setTerminalSearchOpen(true),
     onSshAuthenticated: () =>
@@ -323,6 +339,7 @@ async function launch(
       descriptor,
       makeCallbacks(set, id),
     );
+    if (!result) return;
     set((state) => ({
       sessions: patchSession(state.sessions, id, {
         // Local and serial sessions are connected the moment the backend spawns;
@@ -520,11 +537,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     await openInNewTab(set, get, session, { kind: "serial", config }, title);
   },
 
+  dismissInputFailure: (id) =>
+    set((state) => ({
+      sessions: patchSession(state.sessions, id, { inputFailed: undefined }),
+    })),
+
   restartSession: async (id) => {
+    const target = get().sessions.find((session) => session.id === id);
+    if (!target || target.status === "connecting") return;
     set((state) => ({
       sessions: patchSession(state.sessions, id, {
         status: "connecting",
         exitCode: undefined,
+        inputFailed: undefined,
         errorMessage: undefined,
         errorCategory: undefined,
         preflightError: undefined,
@@ -539,14 +564,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // first connect resolves instantly to "known", but one that was never
     // trusted (or whose key rotated) still prompts or blocks rather than
     // failing via the exit channel.
-    const target = get().sessions.find((session) => session.id === id);
-    if (target?.type === "ssh" && target.hostId) {
+    if (target.type === "ssh" && target.hostId) {
+      // An initial preflight failure leaves only a pane in the store. Go
+      // through the original launch path, including its full preflight.
+      if (!terminalManager.hasSession(id)) {
+        return launch(set, get, id, { kind: "ssh", hostId: target.hostId }, target.title);
+      }
       const proceed = await runHostKeyPreflight(set, get, id, target.hostId);
       if (!proceed || !sessionStillOpen(get, id)) return;
     }
     try {
       const result = await terminalManager.restart(id);
-      const isSsh = get().sessions.find((session) => session.id === id)?.type === "ssh";
+      if (!result) return;
+      const isSsh = target.type === "ssh";
       set((state) => ({
         sessions: patchSession(state.sessions, id, {
           ...(!isSsh ? { status: "connected" as const } : {}),
@@ -639,6 +669,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   setActiveTab: (tabId) => {
+    if (!get().tabs.some((tab) => tab.id === tabId)) return;
+    useUiStore.getState().closeNewTab();
     useUiStore.getState().setTerminalSearchOpen(false);
     useUiStore.getState().showTerminal();
     set((state) => ({
@@ -650,6 +682,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   focusPane: (tabId, paneId) => {
+    const tab = get().tabs.find((t) => t.id === tabId);
+    if (!tab || !findLeaf(tab.root, paneId)) return;
     set((state) => {
       const tabs = state.tabs.map((t) =>
         t.id === tabId ? { ...t, activePaneId: paneId } : t,
@@ -735,12 +769,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
     for (const snapTab of snapshot.tabs) {
       const root = buildRestoredNode(snapTab.root, newSessions, launches);
-      const firstLeaf = collectLeaves(root)[0];
-      if (!firstLeaf) continue;
+      const leaves = collectLeaves(root);
+      const active = leaves[snapTab.activePaneIndex ?? 0] ?? leaves[0];
+      if (!active) continue;
       newTabs.push({
         id: crypto.randomUUID(),
         root,
-        activePaneId: firstLeaf.id,
+        activePaneId: active.id,
       });
     }
     if (newTabs.length === 0) return;
@@ -799,12 +834,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   resizeSplit: (tabId, splitId, sizes) => {
-    set((state) => ({
-      tabs: state.tabs.map((t) =>
-        t.id === tabId
-          ? { ...t, root: setSplitSizes(t.root, splitId, sizes) }
-          : t,
-      ),
-    }));
+    set((state) => {
+      const tab = state.tabs.find((t) => t.id === tabId);
+      if (!tab) return state;
+      const root = setSplitSizes(tab.root, splitId, sizes);
+      if (tab.root === root) return state;
+      return { tabs: state.tabs.map((t) => (t === tab ? { ...t, root } : t)) };
+    });
   },
 }));

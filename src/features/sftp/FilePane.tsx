@@ -1,44 +1,25 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { useQueryClient } from "@tanstack/react-query";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   AlertTriangle,
   ChevronRight,
   CornerLeftUp,
-  File as FileIcon,
-  FileText,
-  Folder,
   FolderPlus,
-  Link2,
-  MoreHorizontal,
-  Pencil,
   RefreshCw,
   SquarePen,
-  Trash2,
 } from "lucide-react";
 import {
   breadcrumbSegments,
-  formatBytes,
-  formatModified,
-  formatPermissions,
-  joinPath,
-  localDelete,
-  localMkdir,
-  localRename,
   parentPath,
-  sftpDelete,
-  sftpMkdir,
-  sftpRename,
   type DirectoryListing,
   type SftpEntry,
 } from "../../lib/sftp";
 import { parseLumaError } from "../../lib/hosts";
-import { localListKey, sftpListKey } from "../../hooks/useSftp";
 import { cn } from "../../lib/utils";
 import { ContextMenu, type MenuAction } from "../../components/ContextMenu";
-import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { NameDialog } from "./NameDialog";
+import { FileRow, type FileControls } from "./FileRow";
+import { FileActionDialog, type FileAction } from "./FileActionDialog";
+import { emptySelection, moveFocus, selectFile, visibleSelection } from "./fileSelection";
 import {
   beginDrag,
   endDrag,
@@ -49,6 +30,7 @@ import {
 
 /** Cap on rendered rows to keep very large directories cheap. */
 const RENDER_CAP = 1000;
+const EMPTY_LIST: SftpEntry[] = [];
 
 type FilePaneProps = {
   scope: PaneScope;
@@ -71,13 +53,6 @@ type FilePaneProps = {
   headerExtra?: React.ReactNode;
 };
 
-function KindIcon({ kind }: { kind: SftpEntry["kind"] }) {
-  if (kind === "dir") return <Folder size={15} className="text-accent" />;
-  if (kind === "symlink") return <Link2 size={15} className="text-amber-400" />;
-  if (kind === "file") return <FileText size={15} className="text-muted" />;
-  return <FileIcon size={15} className="text-muted" />;
-}
-
 export function FilePane({
   scope,
   title,
@@ -93,53 +68,36 @@ export function FilePane({
   onRequestTransfer,
   headerExtra,
 }: FilePaneProps) {
-  const queryClient = useQueryClient();
   const [filter, setFilter] = useState("");
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(path);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const anchorIndex = useRef<number | null>(null);
+  const [selection, setSelection] = useState(emptySelection);
+  const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const [dropActive, setDropActive] = useState(false);
 
-  const [mkdirOpen, setMkdirOpen] = useState(false);
-  const [mkdirBusy, setMkdirBusy] = useState(false);
-  const [mkdirError, setMkdirError] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState<SftpEntry | null>(null);
-  const [renameBusy, setRenameBusy] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<SftpEntry | null>(null);
-  const [deleteRecursive, setDeleteRecursive] = useState(false);
-  const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [action, setAction] = useState<FileAction | null>(null);
+  const pane = useRef<HTMLDivElement>(null);
+  const previousAction = useRef<FileAction | null>(null);
+  useEffect(() => {
+    const previous = previousAction.current;
+    previousAction.current = action;
+    if (!previous || action) return;
 
-  const invalidate = () =>
-    queryClient.invalidateQueries({
-      queryKey:
-        scope === "remote"
-          ? sftpListKey(sessionId ?? "", path)
-          : localListKey(path),
-    });
+    // Radix has no Dialog.Trigger to return to when a row menu opens a dialog.
+    const row = previous.kind !== "mkdir"
+      ? pane.current?.querySelector<HTMLElement>('[role="row"][tabindex="0"]')
+      : null;
+    (row ?? pane.current?.querySelector<HTMLElement>('[aria-label="New folder"]'))?.focus();
+  }, [action]);
+  const [backgroundError, setBackgroundError] = useState<string | null>(null);
+  const directory = listing.isError ? undefined : listing.data?.path;
+  const newFolder = () => {
+    if (directory) setAction({ kind: "mkdir", directory });
+  };
 
-  const ops = useMemo(() => {
-    if (scope === "remote") {
-      const id = sessionId ?? "";
-      return {
-        mkdir: (p: string) => sftpMkdir(id, p),
-        rename: (from: string, to: string) => sftpRename(id, from, to),
-        del: (p: string, r: boolean) => sftpDelete(id, p, r),
-      };
-    }
-    return {
-      mkdir: (p: string) => localMkdir(p),
-      rename: (from: string, to: string) => localRename(from, to),
-      del: (p: string, r: boolean) => localDelete(p, r),
-    };
-  }, [scope, sessionId]);
-
-  const childPath = (name: string) => joinPath(path, name, separator);
   const parent = parentPath(path, separator);
 
-  const entries = listing.data?.entries ?? [];
+  const entries = listing.isError ? EMPTY_LIST : listing.data?.entries ?? EMPTY_LIST;
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     const filtered = needle
@@ -147,100 +105,120 @@ export function FilePane({
       : entries;
     return filtered;
   }, [entries, filter]);
-  const capped = visible.slice(0, RENDER_CAP);
+  const capped = useMemo(() => visible.slice(0, RENDER_CAP), [visible]);
   const overflow = visible.length - capped.length;
+  const paths = useMemo(() => capped.map((entry) => entry.path), [capped]);
+  const shown = useMemo(() => new Set(paths), [paths]);
+  const tabStop = focusedPath && shown.has(focusedPath) ? focusedPath : paths[0];
+  useEffect(() => {
+    setSelection((prev) => visibleSelection(prev, shown));
+  }, [shown]);
 
-  const selectedEntries = useMemo(
-    () => entries.filter((e) => selected.has(e.path)),
-    [entries, selected],
-  );
+  // Every action uses the rendered rows, including the first render after a
+  // filter or listing change, before the old selection has been pruned.
+  const selected = selection.paths;
+  const selectedEntries = capped.filter((entry) => selected.has(entry.path));
   const transferableSelected = selectedEntries.filter((e) => e.kind !== "dir");
   const hasDirSelected = selectedEntries.some((e) => e.kind === "dir");
 
-  const clearSelection = () => {
-    setSelected(new Set());
-    anchorIndex.current = null;
-  };
+  const clearSelection = useCallback(() => {
+    setSelection(emptySelection);
+    setFocusedPath(null);
+  }, []);
 
-  const onRowClick = (event: React.MouseEvent, index: number, entry: SftpEntry) => {
-    const paths = capped.map((e) => e.path);
-    if (event.shiftKey && anchorIndex.current !== null) {
-      const [a, b] = [anchorIndex.current, index].sort((x, y) => x - y);
-      setSelected(new Set(paths.slice(a, b + 1)));
-      return;
-    }
-    if (event.ctrlKey || event.metaKey) {
-      setSelected((prev) => {
-        const next = new Set(prev);
-        if (next.has(entry.path)) next.delete(entry.path);
-        else next.add(entry.path);
-        return next;
-      });
-      anchorIndex.current = index;
-      return;
-    }
-    setSelected(new Set([entry.path]));
-    anchorIndex.current = index;
-  };
+  const controls = useMemo<FileControls>(() => {
+    const selectOnly = (entry: SftpEntry) => {
+      setSelection({ paths: new Set([entry.path]), anchor: entry.path });
+      setFocusedPath(entry.path);
+    };
 
-  const openEntry = (entry: SftpEntry) => {
-    if (entry.kind === "dir" || entry.kind === "symlink") {
-      onNavigate(entry.path);
-      clearSelection();
-    }
-  };
+    const onRowClick = (event: React.MouseEvent, index: number) => {
+      const options = { extend: event.shiftKey, toggle: event.ctrlKey || event.metaKey };
+      setSelection((prev) => selectFile(visibleSelection(prev, shown), paths, index, options));
+      setFocusedPath(paths[index]);
+    };
 
-  const submitMkdir = async (name: string) => {
-    setMkdirBusy(true);
-    setMkdirError(null);
-    try {
-      await ops.mkdir(childPath(name));
-      void invalidate();
-      setMkdirOpen(false);
-    } catch (error) {
-      setMkdirError(parseLumaError(error).message);
-    } finally {
-      setMkdirBusy(false);
-    }
-  };
+    const openEntry = (entry: SftpEntry) => {
+      if (entry.kind === "dir" || entry.kind === "symlink") {
+        onNavigate(entry.path);
+        clearSelection();
+      }
+    };
 
-  const submitRename = async (name: string) => {
-    if (!renaming) return;
-    setRenameBusy(true);
-    setRenameError(null);
-    try {
-      await ops.rename(renaming.path, childPath(name));
-      void invalidate();
-      setRenaming(null);
-      clearSelection();
-    } catch (error) {
-      setRenameError(parseLumaError(error).message);
-    } finally {
-      setRenameBusy(false);
-    }
-  };
+    const onRowKey = (event: React.KeyboardEvent<HTMLLIElement>, index: number) => {
+      // The menu button and its portal have their own keyboard handling.
+      if (event.target !== event.currentTarget || event.altKey) return;
+      const modifier = event.ctrlKey || event.metaKey;
+      const next = moveFocus(event.key, index, paths.length);
+      if (next !== null) {
+        event.preventDefault();
+        const target = event.currentTarget.parentElement?.children.item(next);
+        if (target instanceof HTMLElement) target.focus();
+        if (!modifier || event.shiftKey) {
+          const options = { extend: event.shiftKey, from: index };
+          setSelection((prev) => selectFile(visibleSelection(prev, shown), paths, next, options));
+        }
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        openEntry(capped[index]);
+      } else if (event.key === " ") {
+        event.preventDefault();
+        const options = { toggle: modifier, extend: event.shiftKey };
+        setSelection((prev) => selectFile(visibleSelection(prev, shown), paths, index, options));
+      } else if (event.key.toLowerCase() === "a" && modifier) {
+        event.preventDefault();
+        setSelection({ paths: shown, anchor: paths[index] });
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        setSelection(emptySelection);
+      }
+    };
 
-  const confirmDelete = async () => {
-    if (!deleting) return;
-    setDeleteBusy(true);
-    setDeleteError(null);
-    try {
-      await ops.del(deleting.path, deleting.kind === "dir" && deleteRecursive);
-      void invalidate();
-      setDeleting(null);
-      clearSelection();
-    } catch (error) {
-      setDeleteError(parseLumaError(error).message);
-    } finally {
-      setDeleteBusy(false);
-    }
-  };
+    const acceptsDrop = () => {
+      const drag = peekDrag();
+      return canTransfer && drag !== null && drag.scope !== scope;
+    };
+
+    const onPaneDrop = (event: React.DragEvent, targetDir: string) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setDropActive(false);
+      const drag = peekDrag();
+      endDrag();
+      if (!canTransfer || !drag || drag.scope === scope) return;
+      onRequestTransfer(drag.scope, drag.entries, targetDir);
+    };
+
+    return {
+      transferLabel: canTransfer ? transferLabel : null,
+      openEntry,
+      selectOnly,
+      setFocusedPath,
+      onRowClick,
+      onRowKey,
+      acceptsDrop,
+      onPaneDrop,
+      transfer: (entry) => onRequestTransfer(scope, [entry], "__counterpart__"),
+      rename: (entry) => {
+        if (directory) setAction({ kind: "rename", entry, directory });
+      },
+      remove: (entry) => {
+        if (directory) setAction({ kind: "delete", entry, directory });
+      },
+    };
+  }, [canTransfer, capped, clearSelection, directory, onNavigate, onRequestTransfer, paths, scope, shown, transferLabel]);
 
   // Drag & drop between panes -------------------------------------------------
-  const onRowDragStart = (event: React.DragEvent, entry: SftpEntry) => {
+  // The grid reads the current multi-selection only at drag start. Individual
+  // rows can keep their existing menus when a different file is selected.
+  const onRowDragStart = (event: React.DragEvent<HTMLUListElement>) => {
+    const row = event.target instanceof Element ? event.target.closest("li[data-index]") : null;
+    if (!(row instanceof HTMLLIElement) || row.parentElement !== event.currentTarget) return;
+    const entry = capped[Number(row.dataset.index)];
+    if (!entry) return;
     let dragged = selectedEntries;
     if (!selected.has(entry.path)) {
-      setSelected(new Set([entry.path]));
+      controls.selectOnly(entry);
       dragged = [entry];
     }
     const payload = { scope, entries: dragged };
@@ -251,21 +229,6 @@ export function FilePane({
     } catch {
       /* setData can throw in some environments; the module state is the source of truth */
     }
-  };
-
-  const acceptsDrop = () => {
-    const drag = peekDrag();
-    return drag !== null && drag.scope !== scope;
-  };
-
-  const onPaneDrop = (event: React.DragEvent, targetDir: string) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setDropActive(false);
-    const drag = peekDrag();
-    endDrag();
-    if (!drag || drag.scope === scope) return;
-    onRequestTransfer(drag.scope, drag.entries, targetDir);
   };
 
   const startEditingPath = () => {
@@ -280,10 +243,8 @@ export function FilePane({
     {
       label: "New folder",
       icon: <FolderPlus size={14} />,
-      onSelect: () => {
-        setMkdirError(null);
-        setMkdirOpen(true);
-      },
+      disabled: !directory,
+      onSelect: newFolder,
     },
     {
       label: "Refresh",
@@ -294,12 +255,13 @@ export function FilePane({
 
   return (
     <div
+      ref={pane}
       className={cn(
         "flex min-h-0 min-w-0 flex-1 flex-col rounded-xl border bg-surface",
         dropActive ? "border-accent ring-1 ring-accent" : "border-border",
       )}
       onDragOver={(event) => {
-        if (acceptsDrop()) {
+        if (controls.acceptsDrop()) {
           event.preventDefault();
           setDropActive(true);
         }
@@ -307,7 +269,7 @@ export function FilePane({
       onDragLeave={(event) => {
         if (event.currentTarget === event.target) setDropActive(false);
       }}
-      onDrop={(event) => onPaneDrop(event, path)}
+      onDrop={(event) => controls.onPaneDrop(event, path)}
     >
       {/* Header ------------------------------------------------------------ */}
       <div className="flex flex-col gap-2 border-b border-border p-2.5">
@@ -346,9 +308,8 @@ export function FilePane({
                 if (e.key === "Enter") {
                   e.preventDefault();
                   setEditingPath(false);
-                  const next = pathDraft.trim();
-                  if (next && next !== path) {
-                    onNavigate(next);
+                  if (pathDraft.trim() && pathDraft !== path) {
+                    onNavigate(pathDraft);
                     clearSelection();
                   }
                 } else if (e.key === "Escape") {
@@ -382,10 +343,8 @@ export function FilePane({
           </IconButton>
           <IconButton
             label="New folder"
-            onClick={() => {
-              setMkdirError(null);
-              setMkdirOpen(true);
-            }}
+            disabled={!directory}
+            onClick={newFolder}
           >
             <FolderPlus size={14} />
           </IconButton>
@@ -420,6 +379,12 @@ export function FilePane({
             {transferableSelected.length > 0 && ` (${transferableSelected.length})`}
           </button>
         </div>
+        {backgroundError && (
+          <div role="alert" className="flex items-center gap-2 text-xs text-danger">
+            <span className="min-w-0 flex-1 break-words">{backgroundError}</span>
+            <button type="button" onClick={() => setBackgroundError(null)}>Dismiss</button>
+          </div>
+        )}
         {hasDirSelected && (
           <p className="text-[10px] text-muted/80">
             Directory transfer is not yet supported — folders in the selection are
@@ -459,119 +424,23 @@ export function FilePane({
         ) : capped.length === 0 ? (
           <PaneMessage>{filter ? "No matching entries." : "This folder is empty."}</PaneMessage>
         ) : (
-          <ul role="list">
-            {capped.map((entry, index) => {
-              const isSelected = selected.has(entry.path);
-              const canRowTransfer = entry.kind !== "dir" && canTransfer;
-              const rowActions: MenuAction[] = [];
-              if (canRowTransfer) {
-                rowActions.push({
-                  label: transferLabel,
-                  onSelect: () => onRequestTransfer(scope, [entry], "__counterpart__"),
-                });
-              }
-              if (entry.kind === "dir" || entry.kind === "symlink") {
-                rowActions.push({
-                  label: "Open",
-                  icon: <Folder size={14} />,
-                  onSelect: () => openEntry(entry),
-                });
-              }
-              rowActions.push({
-                label: "Rename",
-                icon: <Pencil size={14} />,
-                onSelect: () => {
-                  setRenameError(null);
-                  setRenaming(entry);
-                },
-              });
-              rowActions.push({ separator: true });
-              rowActions.push({
-                label: "Delete",
-                icon: <Trash2 size={14} />,
-                destructive: true,
-                onSelect: () => {
-                  setDeleteError(null);
-                  setDeleteRecursive(false);
-                  setDeleting(entry);
-                },
-              });
-              return (
-                <ContextMenu
-                  key={entry.path}
-                  actions={rowActions}
-                  minWidth="min-w-36"
-                  // Right-clicking an unselected row targets just that row,
-                  // mirroring onRowDragStart's selection behavior.
-                  onOpenChange={(open) => {
-                    if (open && !isSelected) {
-                      setSelected(new Set([entry.path]));
-                      anchorIndex.current = index;
-                    }
-                  }}
-                >
-                <li
-                  role="row"
-                  aria-selected={isSelected}
-                  tabIndex={0}
-                  draggable
-                  // Stop the native contextmenu from also reaching the pane
-                  // background menu wrapping the body.
-                  onContextMenu={(e) => e.stopPropagation()}
-                  onDragStart={(e) => onRowDragStart(e, entry)}
-                  onDragEnd={endDrag}
-                  onDragOver={(e) => {
-                    if (entry.kind === "dir" && acceptsDrop()) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }
-                  }}
-                  onDrop={(e) => {
-                    if (entry.kind === "dir") onPaneDrop(e, entry.path);
-                  }}
-                  onClick={(e) => onRowClick(e, index, entry)}
-                  onDoubleClick={() => openEntry(entry)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      openEntry(entry);
-                    } else if (e.key === " ") {
-                      e.preventDefault();
-                      setSelected(new Set([entry.path]));
-                      anchorIndex.current = index;
-                    }
-                  }}
-                  className={cn(
-                    "flex cursor-default items-center gap-2 px-3 py-1.5 text-xs outline-none",
-                    isSelected
-                      ? "bg-accent/15 text-foreground"
-                      : "text-foreground/90 hover:bg-raised focus-visible:bg-raised",
-                  )}
-                >
-                  <span className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="shrink-0">
-                      <KindIcon kind={entry.kind} />
-                    </span>
-                    <span className="truncate">{entry.name}</span>
-                  </span>
-                  <span className="w-20 shrink-0 text-right text-muted">
-                    {entry.kind === "dir" ? "—" : formatBytes(entry.size)}
-                  </span>
-                  <span className="hidden w-32 shrink-0 text-right text-muted sm:block">
-                    {formatModified(entry.modifiedAt)}
-                  </span>
-                  {scope === "remote" && (
-                    <span className="hidden w-24 shrink-0 text-right font-mono text-[10px] text-muted md:block">
-                      {formatPermissions(entry.permissions)}
-                    </span>
-                  )}
-                  <span className="w-6 shrink-0">
-                    <RowMenu entry={entry} actions={rowActions} />
-                  </span>
-                </li>
-                </ContextMenu>
-              );
-            })}
+          <ul
+            role="grid"
+            aria-label={`${title} files`}
+            aria-multiselectable="true"
+            onDragStart={onRowDragStart}
+          >
+            {capped.map((entry, index) => (
+              <FileRow
+                key={entry.path}
+                entry={entry}
+                index={index}
+                scope={scope}
+                isSelected={selected.has(entry.path)}
+                tabIndex={tabStop === entry.path ? 0 : -1}
+                controls={controls}
+              />
+            ))}
           </ul>
         )}
         {overflow > 0 && (
@@ -588,60 +457,18 @@ export function FilePane({
         <span>
           {entries.length.toLocaleString()} item{entries.length === 1 ? "" : "s"}
         </span>
-        {selected.size > 0 && <span>{selected.size} selected</span>}
+        {selectedEntries.length > 0 && <span>{selectedEntries.length} selected</span>}
       </div>
 
-      <NameDialog
-        open={mkdirOpen}
-        onOpenChange={setMkdirOpen}
-        title="New folder"
-        label="Folder name"
-        confirmLabel="Create"
-        busy={mkdirBusy}
-        error={mkdirError}
-        onSubmit={submitMkdir}
-      />
-      <NameDialog
-        open={renaming !== null}
-        onOpenChange={(o) => !o && setRenaming(null)}
-        title="Rename"
-        label="New name"
-        confirmLabel="Rename"
-        initialValue={renaming?.name ?? ""}
-        busy={renameBusy}
-        error={renameError}
-        onSubmit={submitRename}
-      />
-      <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(o) => !o && setDeleting(null)}
-        title={deleting?.kind === "dir" ? "Delete folder" : "Delete file"}
-        destructive
-        confirmLabel="Delete"
-        busy={deleteBusy}
-        onConfirm={confirmDelete}
-        message={
-          <div className="space-y-2">
-            <p>
-              Delete{" "}
-              <span className="font-medium text-foreground">{deleting?.name}</span>?
-              This cannot be undone.
-            </p>
-            {deleting?.kind === "dir" && (
-              <label className="flex items-center gap-2 text-xs text-foreground">
-                <input
-                  type="checkbox"
-                  checked={deleteRecursive}
-                  onChange={(e) => setDeleteRecursive(e.target.checked)}
-                  className="accent-accent"
-                />
-                Delete folder contents recursively
-              </label>
-            )}
-            {deleteError && <p className="text-xs text-danger">{deleteError}</p>}
-          </div>
-        }
-      />
+      {action && (
+        <FileActionDialog
+          action={action}
+          separator={separator}
+          sessionId={sessionId}
+          onDismiss={() => setAction(null)}
+          onBackgroundError={setBackgroundError}
+        />
+      )}
     </div>
   );
 }
@@ -687,80 +514,5 @@ function PaneMessage({
     >
       {children}
     </div>
-  );
-}
-
-function RowMenu({
-  entry,
-  actions,
-}: {
-  entry: SftpEntry;
-  actions: MenuAction[];
-}) {
-  return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <button
-          type="button"
-          aria-label={`${entry.name} actions`}
-          onClick={(e) => e.stopPropagation()}
-          className="flex h-6 w-6 items-center justify-center rounded text-muted hover:text-foreground"
-        >
-          <MoreHorizontal size={14} />
-        </button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          align="end"
-          sideOffset={4}
-          className="z-50 min-w-36 rounded-lg border border-border bg-raised p-1 text-sm shadow-glow"
-        >
-          {actions.map((action, index) =>
-            "separator" in action && action.separator ? (
-              <DropdownMenu.Separator
-                key={`sep-${index}`}
-                className="my-1 h-px bg-border"
-              />
-            ) : (
-              <MenuItem
-                key={action.label}
-                icon={action.icon}
-                destructive={action.destructive}
-                onSelect={action.onSelect}
-              >
-                {action.label}
-              </MenuItem>
-            ),
-          )}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
-  );
-}
-
-function MenuItem({
-  icon,
-  children,
-  onSelect,
-  destructive,
-}: {
-  icon?: React.ReactNode;
-  children: React.ReactNode;
-  onSelect: () => void;
-  destructive?: boolean;
-}) {
-  return (
-    <DropdownMenu.Item
-      onSelect={onSelect}
-      className={cn(
-        "flex cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 outline-none data-[highlighted]:bg-surface",
-        destructive
-          ? "text-danger data-[highlighted]:text-danger"
-          : "data-[highlighted]:text-accent",
-      )}
-    >
-      {icon}
-      {children}
-    </DropdownMenu.Item>
   );
 }

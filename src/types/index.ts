@@ -41,6 +41,7 @@ export type TerminalSession = {
   status: "connecting" | "connected" | "disconnected" | "error";
   activePaneId: string;
   exitCode?: number | null;
+  inputFailed?: boolean;
   errorMessage?: string;
   /** SSH failure category (e.g. host-key-changed, auth-failed) when status is
    * "error". Undefined for local shells and clean disconnects. */

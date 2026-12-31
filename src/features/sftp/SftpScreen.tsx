@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Download, Plug, RefreshCw, Upload } from "lucide-react";
 import { useHosts } from "../../hooks/useHosts";
@@ -15,7 +15,8 @@ import {
 } from "../../stores/sftpStore";
 import {
   inferSeparator,
-  type DirectoryListing,
+  localList,
+  sftpList,
   type SftpEntry,
 } from "../../lib/sftp";
 import { parseLumaError } from "../../lib/hosts";
@@ -24,10 +25,12 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { HostPicker } from "./HostPicker";
 import { FilePane } from "./FilePane";
 import { TransferQueue } from "./TransferQueue";
-import type { PaneScope } from "./dragState";
+import { endDrag, type PaneScope } from "./dragState";
+import { planTransfers } from "./transferPlan";
 
 type PendingOverwrite = {
   collisions: string[];
+  destination: string;
   total: number;
   run: () => void;
 };
@@ -36,10 +39,65 @@ export function SftpScreen() {
   const activeSession = useSftpStore(selectActiveSession);
   const activeSessionId = useSftpStore((s) => s.activeSessionId);
 
-  // Not connected (no active session) -> host picker.
-  if (!activeSession || !activeSessionId) return <HostPicker />;
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      {activeSession && <SessionBar activeId={activeSession.sftpSessionId} />}
+      <div className="min-h-0 flex-1">
+        {activeSession && activeSessionId
+          ? <ConnectedView key={activeSessionId} sessionId={activeSessionId} />
+          : <HostPicker />}
+      </div>
+      <TransferQueue />
+    </div>
+  );
+}
 
-  return <ConnectedView key={activeSessionId} sessionId={activeSessionId} />;
+function SessionBar({ activeId }: { activeId: string }) {
+  const sessions = useSftpStore((s) => s.sessions);
+  const connect = useSftpStore((s) => s.connect);
+  const connecting = useSftpStore((s) => s.connectingHostId);
+  const error = useSftpStore((s) => s.connectError);
+  const dismiss = useSftpStore((s) => s.clearConnectError);
+  const { data: hosts } = useHosts();
+  const open = Object.values(sessions);
+  if (open.length < 2 && !connecting && !error) return null;
+
+  return (
+    <div className="flex flex-wrap items-center gap-3 px-3 pt-2 text-xs">
+      {open.length > 1 && (
+        <label className="flex min-w-0 items-center gap-2 text-muted">
+          Open sessions
+          <select
+            aria-label="Open SFTP sessions"
+            className="max-w-64 rounded-md border border-border bg-surface px-2 py-1 text-foreground"
+            value={activeId}
+            onChange={(event) => {
+              const next = sessions[event.target.value];
+              if (next) void connect(next.hostId);
+            }}
+          >
+            {open.map((item) => {
+              const host = hosts?.find((h) => h.id === item.hostId);
+              return (
+                <option key={item.sftpSessionId} value={item.sftpSessionId}>
+                  {host ? host.name + " · " + host.hostname : "Unknown host · " + item.hostId}
+                </option>
+              );
+            })}
+          </select>
+        </label>
+      )}
+      {connecting && <span role="status" className="text-muted">Connecting…</span>}
+      {error && (
+        <div role="alert" className="flex min-w-0 flex-1 items-center gap-2 text-danger">
+          <span className="min-w-0 flex-1 break-words">
+            {describeSshError(error.category, error.message)}
+          </span>
+          <button type="button" onClick={dismiss}>Dismiss</button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ConnectedView({ sessionId }: { sessionId: string }) {
@@ -50,7 +108,7 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
   const localPath = useSftpStore((s) => s.localPath);
   const setLocalPath = useSftpStore((s) => s.setLocalPath);
   const setRemotePath = useSftpStore((s) => s.setRemotePath);
-  const markSessionError = useSftpStore((s) => s.markSessionError);
+  const setSessionError = useSftpStore((s) => s.setSessionError);
   const disconnect = useSftpStore((s) => s.disconnect);
   const reconnect = useSftpStore((s) => s.reconnect);
   const upload = useSftpStore((s) => s.upload);
@@ -61,7 +119,14 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
 
   const [pendingOverwrite, setPendingOverwrite] =
     useState<PendingOverwrite | null>(null);
-  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"Disconnect" | "Reconnect" | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const lookup = useRef(0);
+  useEffect(() => () => {
+    lookup.current++;
+    endDrag();
+  }, []);
 
   const remotePath = session?.remotePath ?? "";
   const remoteListing = useSftpList(sessionId, remotePath);
@@ -79,15 +144,15 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
     if (canonical && canonical !== remotePath) setRemotePath(sessionId, canonical);
   }, [remoteListing.data?.path, remotePath, sessionId, setRemotePath]);
 
-  // A remote listing failure after connect signals a dead / broken session.
-  const remoteError = remoteListing.isError
-    ? parseLumaError(remoteListing.error)
-    : null;
+  // A folder can fail while the connection is still usable. A later
+  // successful listing should re-enable retries on this same session.
   useEffect(() => {
-    if (remoteError && session && session.status !== "error") {
-      markSessionError(sessionId, remoteError.category, remoteError.message);
+    if (remoteListing.isError) {
+      setSessionError(sessionId, parseLumaError(remoteListing.error));
+    } else if (remoteListing.isSuccess) {
+      setSessionError(sessionId, null);
     }
-  }, [remoteError, session, sessionId, markSessionError]);
+  }, [remoteListing.isError, remoteListing.isSuccess, remoteListing.error, sessionId, setSessionError]);
 
   const localSep = inferSeparator(localPath ?? localListing.data?.path ?? "/");
   const effectiveLocalPath = localPath ?? localListing.data?.path ?? "";
@@ -99,63 +164,76 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
   const hostLabel = host?.name ?? "Remote";
   const hostSubtitle = host ? `${host.username ? `${host.username}@` : ""}${host.hostname}` : undefined;
 
-  /**
-   * Central transfer dispatch: resolves the counterpart sentinel, checks the
-   * destination listing cache for name collisions (overwrites happen without
-   * backend prompting), and confirms before starting.
-   */
-  const requestTransfer = (
+  // A drop can target a directory neither pane has visited. Refresh the
+  // actual destination before asking about replacements, then send the
+  // approved sizes and modification times for the backend to recheck.
+  const requestTransfer = async (
     sourceScope: PaneScope,
     entries: SftpEntry[],
     targetDir: string,
   ) => {
-    const files = entries.filter((e) => e.kind !== "dir");
-    if (files.length === 0) return;
+    if (checking || pendingOverwrite || !entries.some((e) => e.kind !== "dir")) return;
+    const toRemote = sourceScope === "local";
+    const path = targetDir === "__counterpart__"
+      ? toRemote ? remotePath : effectiveLocalPath
+      : targetDir;
+    if (!path) return;
 
-    let destDir = targetDir;
-    if (destDir === "__counterpart__") {
-      destDir = sourceScope === "local" ? remotePath : effectiveLocalPath;
-    }
-    if (!destDir) return;
-
-    const destScope: PaneScope = sourceScope === "local" ? "remote" : "local";
-    const destKey =
-      destScope === "remote"
-        ? sftpListKey(sessionId, destDir)
-        : localListKey(destDir);
-    const destListing =
-      queryClient.getQueryData<DirectoryListing>(destKey);
-    const existing = new Set((destListing?.entries ?? []).map((e) => e.name));
-    const collisions = files.filter((f) => existing.has(f.name)).map((f) => f.name);
-
-    const run = () => {
-      if (sourceScope === "local") upload(sessionId, files, destDir);
-      else download(sessionId, files, destDir, inferSeparator(destDir));
-    };
-
-    if (collisions.length > 0) {
-      setPendingOverwrite({ collisions, total: files.length, run });
-    } else {
-      run();
+    const request = ++lookup.current;
+    setChecking(true);
+    setTransferError(null);
+    try {
+      const listing = await queryClient.fetchQuery({
+        queryKey: toRemote ? sftpListKey(sessionId, path) : localListKey(path),
+        queryFn: () => toRemote ? sftpList(sessionId, path) : localList(path),
+        staleTime: 0,
+        retry: false,
+      });
+      if (lookup.current !== request) return;
+      const destination = listing.path;
+      const separator = toRemote ? "/" : inferSeparator(destination);
+      const { files, collisions } = planTransfers(entries, listing, separator);
+      const run = () => {
+        if (toRemote) upload(sessionId, files, destination);
+        else download(sessionId, files, destination, separator);
+      };
+      if (collisions.length) {
+        setPendingOverwrite({ collisions, destination, total: files.length, run });
+      } else {
+        run();
+      }
+    } catch (error) {
+      if (lookup.current === request) setTransferError(parseLumaError(error).message);
+    } finally {
+      if (lookup.current === request) setChecking(false);
     }
   };
 
-  const doDisconnect = () => {
-    setConfirmDisconnect(false);
-    void disconnect(sessionId);
+  const changeConnection = (action: "Disconnect" | "Reconnect") => {
+    lookup.current++;
+    setChecking(false);
+    setPendingOverwrite(null);
+    setPendingAction(null);
+    if (action === "Reconnect") void reconnect(sessionId);
+    else void disconnect(sessionId);
+  };
+
+  const requestChange = (action: "Disconnect" | "Reconnect") => {
+    if (runningForSession > 0) setPendingAction(action);
+    else changeConnection(action);
   };
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {remoteError && session?.status === "error" && (
+      {remoteListing.isError && session?.status === "error" && (
         <div className="flex items-center gap-3 border-b border-danger/40 bg-danger/10 px-4 py-2 text-xs text-danger">
           <span className="flex-1">
             The SFTP session reported an error:{" "}
-            {describeSshError(remoteError.category, remoteError.message)}
+            {describeSshError(session.errorCategory, session.errorMessage)}
           </span>
           <button
             type="button"
-            onClick={() => void reconnect(sessionId)}
+            onClick={() => requestChange("Reconnect")}
             className="flex items-center gap-1.5 rounded-md border border-danger/50 px-2.5 py-1 font-medium text-danger hover:bg-danger/15"
           >
             <RefreshCw size={12} /> Reconnect
@@ -163,6 +241,17 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
         </div>
       )}
 
+      {checking && (
+        <div role="status" className="px-4 pt-2 text-xs text-muted">
+          Checking destination…
+        </div>
+      )}
+      {transferError && (
+        <div role="alert" className="flex items-center gap-2 px-4 pt-2 text-xs text-danger">
+          <span className="min-w-0 flex-1 break-words">{transferError}</span>
+          <button type="button" onClick={() => setTransferError(null)}>Dismiss</button>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1 gap-3 p-3">
         <FilePane
           scope="local"
@@ -174,7 +263,7 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
           onNavigate={(p) => setLocalPath(p)}
           transferLabel="Upload"
           transferIcon={<Upload size={13} />}
-          canTransfer
+          canTransfer={!checking && !pendingOverwrite}
           onRequestTransfer={requestTransfer}
         />
         <FilePane
@@ -188,16 +277,12 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
           onNavigate={(p) => setRemotePath(sessionId, p)}
           transferLabel="Download"
           transferIcon={<Download size={13} />}
-          canTransfer
+          canTransfer={!checking && !pendingOverwrite}
           onRequestTransfer={requestTransfer}
           headerExtra={
             <button
               type="button"
-              onClick={() =>
-                runningForSession > 0
-                  ? setConfirmDisconnect(true)
-                  : void disconnect(sessionId)
-              }
+              onClick={() => requestChange("Disconnect")}
               className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-[11px] text-muted hover:border-danger hover:text-danger"
             >
               <Plug size={12} /> Disconnect
@@ -205,8 +290,6 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
           }
         />
       </div>
-
-      <TransferQueue />
 
       <ConfirmDialog
         open={pendingOverwrite !== null}
@@ -223,35 +306,39 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
             <p>
               {pendingOverwrite?.collisions.length} of {pendingOverwrite?.total}{" "}
               file{pendingOverwrite?.total === 1 ? "" : "s"} already exist at the
-              destination and will be overwritten:
+              destination and will be replaced in{" "}
+              <span className="break-all font-mono">{pendingOverwrite?.destination}</span>.
             </p>
             <ul className="max-h-32 overflow-y-auto rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground/90">
               {pendingOverwrite?.collisions.map((name) => (
-                <li key={name} className="truncate">
+                <li key={name} className="break-all">
                   {name}
                 </li>
               ))}
             </ul>
             <p className="text-xs text-muted">
-              This replaces every listed file (apply to all).
+              If the size or modification time changes, the transfer stops and keeps that file.
             </p>
           </div>
         }
       />
 
       <ConfirmDialog
-        open={confirmDisconnect}
-        onOpenChange={setConfirmDisconnect}
-        title="Disconnect SFTP"
+        open={pendingAction !== null}
+        onOpenChange={(open) => !open && setPendingAction(null)}
+        title={(pendingAction ?? "Disconnect") + " SFTP"}
         destructive
-        confirmLabel="Disconnect"
-        onConfirm={doDisconnect}
-        message={
+        confirmLabel={pendingAction ?? "Disconnect"}
+        onConfirm={() => pendingAction && changeConnection(pendingAction)}
+        message={runningForSession > 0 ? (
           <>
-            {runningForSession} transfer{runningForSession === 1 ? "" : "s"} still
-            running will be cancelled. Disconnect anyway?
+            Cancel {runningForSession} running transfer{runningForSession === 1 ? "" : "s"} and
+            {pendingAction === "Reconnect" ? " reconnect" : " disconnect"}? A file already being
+            put in place may still finish.
           </>
-        }
+        ) : (
+          <>All transfers have finished. {pendingAction} anyway?</>
+        )}
       />
     </div>
   );

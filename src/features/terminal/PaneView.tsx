@@ -70,6 +70,14 @@ export function PaneView({
     session.preflightError === true &&
     !hostKeyChanged;
 
+  const restart = () => {
+    // The button will disappear. Return focus now so a slow connection
+    // can't interrupt typing in another pane when it finishes.
+    if (focused) terminalManager.focus(session.id);
+    else onFocus();
+    void restartSession(session.id);
+  };
+
   const bannerMessage = () => {
     if (session.status === "error") {
       if (isSsh) return describeSshError(session.errorCategory, session.errorMessage);
@@ -174,7 +182,13 @@ export function PaneView({
         if (!focused) onFocus();
       }}
     >
-      <div ref={hostRef} className="h-full w-full pl-2 pt-1.5" />
+      <div
+        ref={hostRef}
+        className="h-full w-full pl-2 pt-1.5"
+        onFocusCapture={() => {
+          if (useSessionStore.getState().activeSessionId !== session.id) onFocus();
+        }}
+      />
 
       {isSsh && session.status === "connecting" && (
         <ConnectionOverlay session={session} onClose={() => closeSession(session.id)} />
@@ -194,9 +208,26 @@ export function PaneView({
         <ConnectionErrorAlert
           hostTitle={session.connectionTarget ?? session.title}
           message={describeSshError(session.errorCategory, session.errorMessage)}
-          onRetry={() => void restartSession(session.id)}
+          onRetry={restart}
           onClose={() => closeSession(session.id)}
         />
+      )}
+
+      {session.inputFailed && session.status === "connected" && (
+        <div role="alert" className="absolute inset-x-0 top-0 flex items-center gap-2 border-b border-danger/40 bg-surface px-3 py-2 text-sm">
+          <span className="flex-1">Some input was lost. Check the prompt before trying again.</span>
+          <button
+            type="button"
+            aria-label="Dismiss input warning"
+            className="rounded-md p-1 text-muted hover:text-foreground"
+            onClick={() => {
+              useSessionStore.getState().dismissInputFailure(session.id);
+              terminalManager.focus(session.id);
+            }}
+          >
+            <X size={15} />
+          </button>
+        </div>
       )}
 
       {showBanner && !hostKeyChanged && !preflightError && (
@@ -205,7 +236,7 @@ export function PaneView({
           <div className="flex shrink-0 gap-2">
             <button
               type="button"
-              onClick={() => void restartSession(session.id)}
+              onClick={restart}
               className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-foreground hover:border-accent hover:text-accent"
             >
               <RotateCcw size={13} /> {isSsh || isSerial ? "Reconnect" : "Restart"}

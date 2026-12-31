@@ -27,6 +27,9 @@ export type SftpEntry = {
   permissions: string | null;
 };
 
+/** Version of the existing destination the user confirmed. Null means create only. */
+export type Replacement = Pick<SftpEntry, "size" | "modifiedAt">;
+
 export type DirectoryListing = {
   /** Canonical path the backend resolved (may differ from the requested one). */
   path: string;
@@ -107,6 +110,7 @@ export function sftpUpload(
   sessionId: string,
   localPath: string,
   remotePath: string,
+  replace: Replacement | null,
   onProgress: (progress: TransferProgress) => void,
 ): Promise<TransferHandle> {
   const channel = new Channel<TransferProgress>();
@@ -115,6 +119,7 @@ export function sftpUpload(
     sessionId,
     localPath,
     remotePath,
+    replace,
     onProgress: channel,
   });
 }
@@ -123,6 +128,7 @@ export function sftpDownload(
   sessionId: string,
   remotePath: string,
   localPath: string,
+  replace: Replacement | null,
   onProgress: (progress: TransferProgress) => void,
 ): Promise<TransferHandle> {
   const channel = new Channel<TransferProgress>();
@@ -131,6 +137,7 @@ export function sftpDownload(
     sessionId,
     remotePath,
     localPath,
+    replace,
     onProgress: channel,
   });
 }
@@ -162,6 +169,10 @@ export function formatRate(bytesPerSecond: number): string {
   return `${formatBytes(bytesPerSecond)}/s`;
 }
 
+// One formatter for this year's files and one for older dates. Creating
+// a formatter per row is expensive in large directories.
+const modifiedFormats = new Map<boolean, Intl.DateTimeFormat>();
+
 /** Format a unix-seconds timestamp defensively (null / bogus -> em dash). */
 export function formatModified(unixSeconds: number | null | undefined): string {
   if (unixSeconds == null || !Number.isFinite(unixSeconds) || unixSeconds <= 0) {
@@ -169,15 +180,19 @@ export function formatModified(unixSeconds: number | null | undefined): string {
   }
   const date = new Date(unixSeconds * 1000);
   if (Number.isNaN(date.getTime())) return "—";
-  const now = Date.now();
-  const sameYear = date.getFullYear() === new Date(now).getFullYear();
-  return date.toLocaleString(undefined, {
-    year: sameYear ? undefined : "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  let formatter = modifiedFormats.get(sameYear);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(undefined, {
+      year: sameYear ? undefined : "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    modifiedFormats.set(sameYear, formatter);
+  }
+  return formatter.format(date);
 }
 
 /** Passthrough for the backend permission string (null -> em dash). */
@@ -185,76 +200,4 @@ export function formatPermissions(permissions: string | null | undefined): strin
   return permissions && permissions.length > 0 ? permissions : "—";
 }
 
-/**
- * Infer the separator style of a canonical path. Remote paths are always "/";
- * local paths use whatever the backend's canonical form returned (Windows uses
- * "\"). We never assume "/" for local paths.
- */
-export function inferSeparator(path: string): "/" | "\\" {
-  return path.includes("\\") ? "\\" : "/";
-}
-
-/** Join a directory and a child name using the given separator. */
-export function joinPath(base: string, name: string, separator: "/" | "\\"): string {
-  if (base.endsWith(separator)) return `${base}${name}`;
-  return `${base}${separator}${name}`;
-}
-
-/** Join within the remote scope (always "/"). */
-export function remoteJoin(base: string, name: string): string {
-  return joinPath(base, name, "/");
-}
-
-/**
- * Parent of a canonical path, or null when already at a root. Derived purely by
- * string operations on the canonical path so it works for both "/" (remote /
- * unix) and "\" (Windows) styles, including drive roots like "C:\".
- */
-export function parentPath(path: string, separator: "/" | "\\"): string | null {
-  const trimmed = path.replace(/[/\\]+$/, "");
-  const index = trimmed.lastIndexOf(separator);
-  if (index < 0) return null;
-  if (separator === "/") {
-    return index === 0 ? "/" : trimmed.slice(0, index);
-  }
-  const parent = trimmed.slice(0, index);
-  if (parent === "") return null;
-  // Keep the trailing separator for a drive root ("C:" -> "C:\").
-  if (/^[A-Za-z]:$/.test(parent)) return `${parent}${separator}`;
-  return parent;
-}
-
-/**
- * Split a canonical path into clickable breadcrumb segments. Each segment
- * carries the absolute path to navigate to when clicked.
- */
-export function breadcrumbSegments(
-  path: string,
-  separator: "/" | "\\",
-): { label: string; path: string }[] {
-  const segments: { label: string; path: string }[] = [];
-  if (separator === "/") {
-    segments.push({ label: "/", path: "/" });
-    const parts = path.split("/").filter(Boolean);
-    let acc = "";
-    for (const part of parts) {
-      acc = `${acc}/${part}`;
-      segments.push({ label: part, path: acc });
-    }
-    return segments;
-  }
-  // Windows-style: first part is the drive ("C:").
-  const parts = path.split("\\").filter(Boolean);
-  let acc = "";
-  parts.forEach((part, i) => {
-    if (i === 0) {
-      acc = `${part}\\`;
-      segments.push({ label: part, path: acc });
-    } else {
-      acc = acc.endsWith("\\") ? `${acc}${part}` : `${acc}\\${part}`;
-      segments.push({ label: part, path: acc });
-    }
-  });
-  if (segments.length === 0) segments.push({ label: path, path });
-  return segments;
-}
+export { breadcrumbSegments, inferSeparator, joinPath, parentPath, remoteJoin } from "./sftpPaths";

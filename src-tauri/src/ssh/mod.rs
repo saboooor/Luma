@@ -68,6 +68,7 @@ pub(crate) struct ProxyTarget {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct SshConnectionConfig {
     pub(crate) executable: String,
     pub(crate) hostname: String,

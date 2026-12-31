@@ -156,7 +156,7 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             // No serial device, tunnel, SFTP, transfer, or shell may outlive the application.
             app_handle.state::<SerialManager>().kill_all();
-            app_handle.state::<SftpManager>().kill_all();
+            tauri::async_runtime::block_on(app_handle.state::<SftpManager>().kill_all());
             app_handle.state::<EmbeddedSshManager>().kill_all();
             let pty = app_handle.state::<PtyManager>();
             app_handle.state::<TunnelManager>().kill_all(&pty);

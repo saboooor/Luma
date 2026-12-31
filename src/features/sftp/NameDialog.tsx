@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useId, useRef, useState } from "react";
+import { childNameError } from "../../lib/sftpPaths";
 import { Modal } from "../../components/Modal";
 
 /*
@@ -6,8 +7,8 @@ import { Modal } from "../../components/Modal";
  * shared Modal so it inherits focus trapping, Escape, and labelled dialog aria.
  */
 export function NameDialog({
-  open,
-  onOpenChange,
+  separator,
+  onDismiss,
   title,
   label,
   initialValue = "",
@@ -16,8 +17,8 @@ export function NameDialog({
   error,
   onSubmit,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  separator: "/" | "\\";
+  onDismiss: () => void;
   title: string;
   label: string;
   initialValue?: string;
@@ -27,36 +28,38 @@ export function NameDialog({
   onSubmit: (value: string) => void;
 }) {
   const [value, setValue] = useState(initialValue);
-
-  useEffect(() => {
-    if (open) setValue(initialValue);
-  }, [open, initialValue]);
-
-  const trimmed = value.trim();
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const errorId = useId();
+  const invalid = value && childNameError(value, separator);
+  const message = invalid || (submitted === value ? error : null);
+  const canSubmit = !busy && !invalid && value !== initialValue && value.trim().length > 0;
   const submit = () => {
-    if (!trimmed || busy) return;
-    onSubmit(trimmed);
+    if (!canSubmit) return;
+    setSubmitted(value);
+    onSubmit(value);
   };
 
   return (
     <Modal
-      open={open}
-      onOpenChange={onOpenChange}
+      open
+      initialFocus={input}
+      onOpenChange={(open) => !open && onDismiss()}
       title={title}
       size="sm"
       footer={
         <>
           <button
             type="button"
-            onClick={() => onOpenChange(false)}
+            onClick={onDismiss}
             className="rounded-md border border-border px-3 py-1.5 text-sm text-muted hover:text-foreground"
           >
-            Cancel
+            {busy ? "Hide" : "Cancel"}
           </button>
           <button
             type="button"
             onClick={submit}
-            disabled={!trimmed || busy}
+            disabled={!canSubmit}
             className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground hover:brightness-110 disabled:opacity-50"
           >
             {confirmLabel}
@@ -67,11 +70,14 @@ export function NameDialog({
       <label className="block text-xs font-medium text-muted">
         {label}
         <input
-          autoFocus
+          ref={input}
+          readOnly={busy}
+          aria-invalid={Boolean(message)}
+          aria-describedby={message ? errorId : undefined}
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
             }
@@ -79,7 +85,12 @@ export function NameDialog({
           className="mt-1.5 h-10 w-full rounded-lg border border-border bg-raised px-3 text-sm text-foreground outline-none focus:border-accent"
         />
       </label>
-      {error && <p className="mt-2 text-xs text-danger">{error}</p>}
+      {busy && (
+        <p role="status" className="mt-2 text-xs text-muted">
+          Working… Hiding this dialog will not cancel the operation.
+        </p>
+      )}
+      {message && <p id={errorId} role="alert" className="mt-2 text-xs text-danger">{message}</p>}
     </Modal>
   );
 }

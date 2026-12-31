@@ -10,20 +10,26 @@ import {
   sftpDisconnect,
   sftpDownload,
   sftpUpload,
-  type SftpEntry,
   type TransferProgress,
-  type TransferState,
 } from "../lib/sftp";
+import type { PlannedFile } from "../features/sftp/transferPlan";
+import {
+  cancellationDue,
+  queuedTransfer,
+  retryBlocked,
+  updateTransfer,
+  type TransferEvent,
+  type TransferMeta,
+  type TransferRecord,
+} from "../features/sftp/transferState";
 
 /*
  * SFTP runtime state. Directory listings live in TanStack Query (keys
  * ["sftp-list", sessionId, path] and ["local-list", path]); this store only
  * holds session metadata, the current paths, and the transfer queue.
  *
- * v1 shows ONE active SFTP session at a time — the shape supports many sessions
- * (keyed by sftpSessionId) but the UI only exposes a single active one and a
- * host picker to swap. Terminal sessions are entirely separate: transfers are
- * backend tasks and nothing here touches terminalManager.
+ * One session is visible at a time. Opening an already connected host selects
+ * its existing session. Background transfers continue across host switches.
  */
 
 export type SftpSessionStatus = "connecting" | "connected" | "error";
@@ -36,38 +42,6 @@ export type SftpSession = {
   remotePath: string;
   errorCategory: string | null;
   errorMessage: string | null;
-};
-
-export type TransferKind = "up" | "down";
-
-export type TransferRecord = {
-  transferId: string;
-  kind: TransferKind;
-  name: string;
-  localPath: string;
-  remotePath: string;
-  sessionId: string;
-  /** Directory whose listing to refresh when the transfer completes. */
-  targetDir: string;
-  transferred: number;
-  total: number | null;
-  state: TransferState;
-  errorMessage: string | null;
-  startedAt: number;
-  /** For a simple live speed readout (bytes/sec), updated on each event. */
-  lastTickAt: number;
-  lastTickBytes: number;
-  rate: number;
-};
-
-/** Metadata for one queued transfer, known before the invoke resolves. */
-type TransferMeta = {
-  kind: TransferKind;
-  name: string;
-  localPath: string;
-  remotePath: string;
-  sessionId: string;
-  targetDir: string;
 };
 
 type SftpState = {
@@ -91,21 +65,23 @@ type SftpState = {
 
   setRemotePath: (sessionId: string, path: string) => void;
   setLocalPath: (path: string) => void;
-  /** Mark a session errored after a backend-initiated failure (e.g. sftp-failed). */
-  markSessionError: (sessionId: string, category: string, message: string) => void;
+  setSessionError: (
+    sessionId: string,
+    error: { category: string; message: string } | null,
+  ) => void;
 
   /** Upload the given local files into a remote directory. */
-  upload: (sessionId: string, files: SftpEntry[], remoteDir: string) => void;
+  upload: (sessionId: string, files: PlannedFile[], remoteDir: string) => void;
   /** Download the given remote files into a local directory. */
   download: (
     sessionId: string,
-    files: SftpEntry[],
+    files: PlannedFile[],
     localDir: string,
     localSeparator: "/" | "\\",
   ) => void;
 
-  cancelTransfer: (transferId: string) => void;
-  retryTransfer: (transferId: string) => void;
+  cancelTransfer: (rowId: number) => void;
+  retryTransfer: (rowId: number) => void;
   clearFinished: () => void;
 };
 
@@ -117,142 +93,112 @@ function invalidateTarget(record: TransferRecord) {
   void queryClient.invalidateQueries({ queryKey: key });
 }
 
-const isTerminal = (state: TransferState) => state !== "running";
-
 export const useSftpStore = create<SftpState>((set, get) => {
-  /** Apply a streamed progress event to the matching (or a stub) record. */
-  function applyProgress(progress: TransferProgress) {
-    set((state) => {
-      const now = Date.now();
-      let touched: TransferRecord | null = null;
-      let found = false;
-      const transfers = state.transfers.map((record) => {
-        if (record.transferId !== progress.transferId) return record;
-        found = true;
-        const elapsed = (now - record.lastTickAt) / 1000;
-        const delta = progress.transferred - record.lastTickBytes;
-        const rate =
-          elapsed > 0 && delta > 0 ? delta / elapsed : record.rate;
-        touched = {
-          ...record,
-          transferred: progress.transferred,
-          total: progress.total ?? record.total,
-          state: progress.state,
-          errorMessage: progress.errorMessage,
-          lastTickAt: now,
-          lastTickBytes: progress.transferred,
-          rate,
-        };
-        return touched;
+  let nextRowId = 0;
+
+  function updateRow(rowId: number, event: TransferEvent) {
+    const rows = get().transfers;
+    const index = rows.findIndex((row) => row.rowId === rowId);
+    if (index === -1) return; // Finished and cleared or already retried.
+    const before = rows[index];
+    const after = updateTransfer(before, event, Date.now());
+    if (before === after) return;
+    const transfers = rows.slice();
+    transfers[index] = after;
+    set({ transfers });
+
+    if (after.state !== "running") invalidateTarget(after);
+    const cancelId = cancellationDue(before, after);
+    if (cancelId) {
+      void sftpCancel(cancelId).catch((error) => {
+        updateRow(rowId, {
+          type: "cancelFailed",
+          message: "Could not cancel transfer. " + parseLumaError(error).message,
+        });
       });
-      if (!found) {
-        // Progress arrived before the invoke resolved: create a stub whose
-        // metadata is filled in by registerTransfer once the id is known.
-        touched = {
-          transferId: progress.transferId,
-          kind: "up",
-          name: "",
-          localPath: "",
-          remotePath: "",
-          sessionId: "",
-          targetDir: "",
-          transferred: progress.transferred,
-          total: progress.total,
-          state: progress.state,
-          errorMessage: progress.errorMessage,
-          startedAt: now,
-          lastTickAt: now,
-          lastTickBytes: progress.transferred,
-          rate: 0,
-        };
-        return { transfers: [...transfers, touched] };
-      }
-      return { transfers };
-    });
-    if (isTerminal(progress.state)) {
-      const record = get().transfers.find(
-        (t) => t.transferId === progress.transferId,
-      );
-      if (record && record.targetDir) invalidateTarget(record);
     }
-  }
-
-  /** Merge full metadata into a record once the transferId is known. */
-  function registerTransfer(transferId: string, meta: TransferMeta) {
-    set((state) => {
-      const existing = state.transfers.find((t) => t.transferId === transferId);
-      if (existing) {
-        return {
-          transfers: state.transfers.map((record) =>
-            record.transferId === transferId
-              ? { ...record, ...meta, transferId }
-              : record,
-          ),
-        };
-      }
-      const now = Date.now();
-      const record: TransferRecord = {
-        transferId,
-        ...meta,
-        transferred: 0,
-        total: null,
-        state: "running",
-        errorMessage: null,
-        startedAt: now,
-        lastTickAt: now,
-        lastTickBytes: 0,
-        rate: 0,
-      };
-      return { transfers: [...state.transfers, record] };
-    });
-    const record = get().transfers.find((t) => t.transferId === transferId);
-    if (record && isTerminal(record.state) && record.targetDir) {
-      invalidateTarget(record);
-    }
-  }
-
-  /** Add a synthetic failed row when the invoke itself rejects (pre-start). */
-  function addFailedRecord(meta: TransferMeta, message: string) {
-    const now = Date.now();
-    set((state) => ({
-      transfers: [
-        ...state.transfers,
-        {
-          transferId: `failed-${now}-${Math.random().toString(36).slice(2)}`,
-          ...meta,
-          transferred: 0,
-          total: null,
-          state: "failed",
-          errorMessage: message,
-          startedAt: now,
-          lastTickAt: now,
-          lastTickBytes: 0,
-          rate: 0,
-        },
-      ],
-    }));
   }
 
   async function startTransfer(meta: TransferMeta) {
+    const rowId = ++nextRowId;
+    const row = queuedTransfer(rowId, meta, Date.now());
+    set((state) => ({ transfers: [...state.transfers, row] }));
+    const onProgress = (progress: TransferProgress) =>
+      updateRow(rowId, { type: "progress", progress });
     try {
-      const handle =
-        meta.kind === "up"
-          ? await sftpUpload(
-              meta.sessionId,
-              meta.localPath,
-              meta.remotePath,
-              applyProgress,
-            )
-          : await sftpDownload(
-              meta.sessionId,
-              meta.remotePath,
-              meta.localPath,
-              applyProgress,
-            );
-      registerTransfer(handle.transferId, meta);
+      const { sessionId, localPath, remotePath, replace } = meta;
+      const handle = meta.kind === "up"
+        ? await sftpUpload(sessionId, localPath, remotePath, replace, onProgress)
+        : await sftpDownload(sessionId, remotePath, localPath, replace, onProgress);
+      updateRow(rowId, { type: "started", transferId: handle.transferId });
     } catch (error) {
-      const { message } = parseLumaError(error);
-      addFailedRecord(meta, message);
+      updateRow(rowId, { type: "rejected", message: parseLumaError(error).message });
+    }
+  }
+
+  let connectionAttempt = 0;
+
+  async function closeSession(sessionId: string) {
+    if (!get().sessions[sessionId]) return;
+    // Stop accepting new work immediately. Transfers already committing a
+    // rename can still finish, so keep listening for their terminal events.
+    set((state) => {
+      const sessions = { ...state.sessions };
+      delete sessions[sessionId];
+      return {
+        sessions,
+        activeSessionId: state.activeSessionId === sessionId
+          ? (Object.keys(sessions)[0] ?? null)
+          : state.activeSessionId,
+      };
+    });
+    try {
+      await sftpDisconnect(sessionId);
+    } finally {
+      queryClient.removeQueries({ queryKey: ["sftp-list", sessionId] });
+    }
+  }
+
+  async function openHost(hostId: string, replaceSession?: string) {
+    if (!replaceSession && get().connectingHostId === hostId) return;
+    const attempt = ++connectionAttempt;
+    const existing = Object.values(get().sessions).find((s) => s.hostId === hostId);
+    if (existing && !replaceSession) {
+      set({ activeSessionId: existing.sftpSessionId, connectingHostId: null, connectError: null });
+      return;
+    }
+
+    set({ connectingHostId: hostId, connectError: null });
+    try {
+      if (replaceSession) await closeSession(replaceSession);
+      if (attempt !== connectionAttempt) return;
+
+      const { sftpSessionId, initialPath } = await sftpConnect(hostId);
+      if (attempt !== connectionAttempt) {
+        // Another choice won while SSH was connecting. This session was
+        // never shown, so it cannot have any transfers to preserve.
+        await sftpDisconnect(sftpSessionId);
+        return;
+      }
+      set((state) => ({
+        connectingHostId: null,
+        activeSessionId: sftpSessionId,
+        sessions: {
+          ...state.sessions,
+          [sftpSessionId]: {
+            sftpSessionId,
+            hostId,
+            status: "connected",
+            remotePath: initialPath,
+            errorCategory: null,
+            errorMessage: null,
+          },
+        },
+      }));
+    } catch (error) {
+      if (attempt === connectionAttempt) {
+        set({ connectingHostId: null, connectError: parseLumaError(error) });
+      }
     }
   }
 
@@ -264,70 +210,20 @@ export const useSftpStore = create<SftpState>((set, get) => {
     localPath: null,
     transfers: [],
 
-    connect: async (hostId) => {
-      set({ connectingHostId: hostId, connectError: null });
-      try {
-        const { sftpSessionId, initialPath } = await sftpConnect(hostId);
-        set((state) => ({
-          connectingHostId: null,
-          activeSessionId: sftpSessionId,
-          sessions: {
-            ...state.sessions,
-            [sftpSessionId]: {
-              sftpSessionId,
-              hostId,
-              status: "connected",
-              remotePath: initialPath,
-              errorCategory: null,
-              errorMessage: null,
-            },
-          },
-        }));
-      } catch (error) {
-        const parsed = parseLumaError(error);
-        set({ connectingHostId: null, connectError: parsed });
-      }
-    },
+    connect: (hostId) => openHost(hostId),
 
     disconnect: async (sessionId) => {
-      // Optimistically mark this session's running transfers cancelled — the
-      // backend cancels them as it tears down the ssh child.
-      set((state) => ({
-        transfers: state.transfers.map((record) =>
-          record.sessionId === sessionId && record.state === "running"
-            ? { ...record, state: "cancelled" as TransferState }
-            : record,
-        ),
-      }));
-      await sftpDisconnect(sessionId).catch(() => {});
-      set((state) => {
-        const sessions = { ...state.sessions };
-        delete sessions[sessionId];
-        const remaining = Object.keys(sessions);
-        return {
-          sessions,
-          activeSessionId:
-            state.activeSessionId === sessionId
-              ? (remaining[0] ?? null)
-              : state.activeSessionId,
-        };
-      });
+      const attempt = connectionAttempt;
+      try {
+        await closeSession(sessionId);
+      } catch (error) {
+        if (attempt === connectionAttempt) set({ connectError: parseLumaError(error) });
+      }
     },
 
     reconnect: async (sessionId) => {
       const session = get().sessions[sessionId];
-      if (!session) return;
-      // Drop the dead session, then connect fresh to the same host.
-      set((state) => {
-        const sessions = { ...state.sessions };
-        delete sessions[sessionId];
-        return {
-          sessions,
-          activeSessionId:
-            state.activeSessionId === sessionId ? null : state.activeSessionId,
-        };
-      });
-      await get().connect(session.hostId);
+      if (session) await openHost(session.hostId, sessionId);
     },
 
     clearConnectError: () => set({ connectError: null }),
@@ -346,16 +242,19 @@ export const useSftpStore = create<SftpState>((set, get) => {
 
     setLocalPath: (path) => set({ localPath: path }),
 
-    markSessionError: (sessionId, category, message) =>
+    setSessionError: (sessionId, error) =>
       set((state) => {
         const session = state.sessions[sessionId];
-        if (!session) return {};
+        if (!session) return state;
+        const category = error?.category ?? null;
+        const message = error?.message ?? null;
+        if (session.errorCategory === category && session.errorMessage === message) return state;
         return {
           sessions: {
             ...state.sessions,
             [sessionId]: {
               ...session,
-              status: "error",
+              status: error ? "error" : "connected",
               errorCategory: category,
               errorMessage: message,
             },
@@ -364,6 +263,8 @@ export const useSftpStore = create<SftpState>((set, get) => {
       }),
 
     upload: (sessionId, files, remoteDir) => {
+      const session = get().sessions[sessionId];
+      if (!session) return;
       for (const file of files) {
         if (file.kind === "dir") continue; // directory transfer out of scope for v1
         void startTransfer({
@@ -372,12 +273,16 @@ export const useSftpStore = create<SftpState>((set, get) => {
           localPath: file.path,
           remotePath: remoteJoin(remoteDir, file.name),
           sessionId,
+          hostId: session.hostId,
           targetDir: remoteDir,
+          replace: file.replace,
         });
       }
     },
 
     download: (sessionId, files, localDir, localSeparator) => {
+      const session = get().sessions[sessionId];
+      if (!session) return;
       for (const file of files) {
         if (file.kind === "dir") continue;
         void startTransfer({
@@ -386,28 +291,31 @@ export const useSftpStore = create<SftpState>((set, get) => {
           localPath: joinPath(localDir, file.name, localSeparator),
           remotePath: file.path,
           sessionId,
+          hostId: session.hostId,
           targetDir: localDir,
+          replace: file.replace,
         });
       }
     },
 
-    cancelTransfer: (transferId) => {
-      void sftpCancel(transferId).catch(() => {});
-    },
+    cancelTransfer: (rowId) => updateRow(rowId, { type: "cancel" }),
 
-    retryTransfer: (transferId) => {
-      const record = get().transfers.find((t) => t.transferId === transferId);
-      if (!record) return;
+    retryTransfer: (rowId) => {
+      const record = get().transfers.find((row) => row.rowId === rowId);
+      const session = selectActiveSession(get());
+      if (!record || !session || retryBlocked(record, session)) return;
       set((state) => ({
-        transfers: state.transfers.filter((t) => t.transferId !== transferId),
+        transfers: state.transfers.filter((row) => row.rowId !== rowId),
       }));
       void startTransfer({
         kind: record.kind,
         name: record.name,
         localPath: record.localPath,
         remotePath: record.remotePath,
-        sessionId: record.sessionId,
+        hostId: session.hostId,
+        sessionId: session.sftpSessionId,
         targetDir: record.targetDir,
+        replace: record.replace,
       });
     },
 

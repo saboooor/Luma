@@ -8,10 +8,9 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import {
-  useSftpStore,
-  type TransferRecord,
-} from "../../stores/sftpStore";
+import { selectActiveSession, useSftpStore } from "../../stores/sftpStore";
+import { retryBlocked, type TransferRecord } from "./transferState";
+import { useHosts } from "../../hooks/useHosts";
 import { formatBytes, formatRate, type TransferState } from "../../lib/sftp";
 import { cn } from "../../lib/utils";
 
@@ -31,6 +30,8 @@ const STATE_CHIP: Record<TransferState, { label: string; className: string }> = 
 
 export function TransferQueue() {
   const transfers = useSftpStore((s) => s.transfers);
+  const session = useSftpStore(selectActiveSession);
+  const { data: hosts } = useHosts();
   const cancelTransfer = useSftpStore((s) => s.cancelTransfer);
   const retryTransfer = useSftpStore((s) => s.retryTransfer);
   const clearFinished = useSftpStore((s) => s.clearFinished);
@@ -38,6 +39,9 @@ export function TransferQueue() {
 
   const active = transfers.filter((t) => t.state === "running").length;
   const finished = transfers.length - active;
+  const issues = transfers.filter(
+    (t) => t.state === "failed" || (t.state === "completed" && t.errorMessage),
+  ).length;
 
   if (transfers.length === 0) return null;
 
@@ -57,6 +61,11 @@ export function TransferQueue() {
               {active} active
             </span>
           )}
+          {issues > 0 && (
+            <span role="status" className="text-[11px] text-amber-400">
+              {issues} need{issues === 1 ? "s" : ""} attention
+            </span>
+          )}
         </button>
         <div className="flex-1" />
         {finished > 0 && (
@@ -74,10 +83,12 @@ export function TransferQueue() {
         <ul className="max-h-52 overflow-y-auto px-2 pb-2">
           {transfers.map((record) => (
             <TransferRow
-              key={record.transferId}
+              key={record.rowId}
               record={record}
-              onCancel={() => cancelTransfer(record.transferId)}
-              onRetry={() => retryTransfer(record.transferId)}
+              host={hosts?.find((h) => h.id === record.hostId)?.name ?? "Unknown host"}
+              retryReason={retryBlocked(record, session)}
+              onCancel={() => cancelTransfer(record.rowId)}
+              onRetry={() => retryTransfer(record.rowId)}
             />
           ))}
         </ul>
@@ -88,22 +99,25 @@ export function TransferQueue() {
 
 function TransferRow({
   record,
+  host,
+  retryReason,
   onCancel,
   onRetry,
 }: {
   record: TransferRecord;
+  host: string;
+  retryReason: string | null;
   onCancel: () => void;
   onRetry: () => void;
 }) {
   const chip = STATE_CHIP[record.state];
+  const retryable = record.state === "failed" || record.state === "cancelled";
+  const detail = host + " · " + record.targetDir;
   const indeterminate = record.total === null;
   const percent =
     record.total && record.total > 0
       ? Math.min(100, Math.round((record.transferred / record.total) * 100))
       : 0;
-  const uploadFailurePartial =
-    record.kind === "up" &&
-    (record.state === "failed" || record.state === "cancelled");
 
   return (
     <li className="flex items-center gap-3 rounded-md px-2 py-1.5 text-xs hover:bg-raised">
@@ -113,7 +127,7 @@ function TransferRow({
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span className="truncate font-medium text-foreground" title={record.name}>
-            {record.name || "…"}
+            {record.name}
           </span>
           <span
             className={cn(
@@ -121,9 +135,11 @@ function TransferRow({
               chip.className,
             )}
           >
-            {chip.label}
+            {record.cancelRequested ? "Cancelling…" : chip.label}
           </span>
         </div>
+
+        <p className="truncate text-[10px] text-muted" title={detail}>{detail}</p>
 
         {record.state === "running" && (
           <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-border">
@@ -145,22 +161,24 @@ function TransferRow({
           {record.state === "running" && record.rate > 0 && (
             <span>{formatRate(record.rate)}</span>
           )}
-          {record.state === "failed" && record.errorMessage && (
-            <span className="truncate text-danger" title={record.errorMessage}>
-              {record.errorMessage}
-            </span>
-          )}
-          {uploadFailurePartial && (
-            <span className="text-muted/80">
-              a partial file may remain on the remote
-            </span>
-          )}
         </div>
+        {retryable && retryReason && (
+          <p className="mt-1 text-[11px] text-muted">{retryReason}</p>
+        )}
+        {record.errorMessage && (
+          <p role="status" className={cn(
+            "mt-1 select-text break-words text-[11px]",
+            record.state === "completed" ? "text-amber-400" : "text-danger",
+          )}>
+            {record.errorMessage}
+          </p>
+        )}
       </div>
 
       {record.state === "running" ? (
         <button
           type="button"
+          disabled={record.cancelRequested}
           onClick={onCancel}
           aria-label={`Cancel transfer of ${record.name}`}
           title="Cancel"
@@ -168,13 +186,14 @@ function TransferRow({
         >
           <X size={14} />
         </button>
-      ) : record.state === "failed" || record.state === "cancelled" ? (
+      ) : retryable ? (
         <button
           type="button"
+          disabled={retryReason !== null}
           onClick={onRetry}
           aria-label={`Retry transfer of ${record.name}`}
-          title="Retry"
-          className="shrink-0 rounded p-1 text-muted hover:text-accent"
+          title={retryReason ?? "Retry"}
+          className="shrink-0 rounded p-1 text-muted hover:text-accent disabled:opacity-50"
         >
           <RotateCcw size={14} />
         </button>
