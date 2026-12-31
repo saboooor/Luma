@@ -15,7 +15,7 @@ export function Workspace() {
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const search = useUiStore((s) => s.terminalSearch);
   const newTabOpen = useUiStore((s) => s.newTabOpen);
-  const paletteOpen = useUiStore((s) => s.paletteOpen);
+  const dialogOpen = useUiStore((s) => s.paletteOpen || s.serialConnectOpen);
   const snippetOpen = useSnippetRunStore((s) => !!s.pending || !!s.notice);
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
@@ -23,7 +23,7 @@ export function Workspace() {
 
   // These dialogs have no trigger button to restore focus to. Wait until the
   // last one closes, including when the palette opens a snippet prompt.
-  const canFocus = visible && !paletteOpen && !snippetOpen;
+  const canFocus = visible && !dialogOpen && !snippetOpen;
   useEffect(() => {
     // Splitting a pane, opening a session, and closing a tab can all move
     // focus without going through the tab switcher.

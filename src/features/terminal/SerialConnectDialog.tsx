@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useReducer, useState } from "react";
 import { Cable, ChevronDown, ChevronUp, RefreshCw, Usb } from "lucide-react";
 import { Modal } from "../../components/Modal";
 import { useUiStore } from "../../stores/uiStore";
@@ -13,10 +13,10 @@ import {
   type SerialDataBits,
   type SerialFlowControl,
   type SerialParity,
-  type SerialPortInfo,
   type SerialStopBits,
 } from "../../lib/serial";
 import { cn } from "../../lib/utils";
+import { initialPorts, selectedPort, updatePorts } from "./serialPorts";
 
 const DATA_BITS: SerialDataBits[] = [5, 6, 7, 8];
 const PARITIES: SerialParity[] = ["none", "odd", "even"];
@@ -35,10 +35,10 @@ export function SerialConnectDialog() {
   const closeSerialConnect = useUiStore((s) => s.closeSerialConnect);
   const openSerialSession = useSessionStore((s) => s.openSerialSession);
 
-  const [ports, setPorts] = useState<SerialPortInfo[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [listError, setListError] = useState<string | null>(null);
-  const [path, setPath] = useState("");
+  const [list, dispatch] = useReducer(updatePorts, initialPorts);
+  const { ports, error: listError } = list;
+  const loading = list.request !== null;
+  const path = selectedPort(list);
 
   const [baud, setBaud] = useState<number>(115200);
   const [dataBits, setDataBits] = useState<SerialDataBits>(8);
@@ -47,34 +47,22 @@ export function SerialConnectDialog() {
   const [flowControl, setFlowControl] = useState<SerialFlowControl>("none");
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const refresh = useMemo(
-    () => async () => {
-      setLoading(true);
-      setListError(null);
-      try {
-        const found = await listSerialPorts();
-        setPorts(found);
-        // Keep the current selection if it still exists, else pick the first.
-        setPath((current) => {
-          if (current && found.some((port) => port.path === current)) return current;
-          return found[0]?.path ?? "";
-        });
-      } catch (error) {
-        const { message } = parseLumaError(error);
-        setListError(message);
-        setPorts([]);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [],
-  );
+  const refresh = useCallback(async () => {
+    const request = Symbol();
+    dispatch({ type: "refresh", request });
+    try {
+      const ports = await listSerialPorts();
+      dispatch({ type: "loaded", request, ports });
+    } catch (error) {
+      dispatch({ type: "failed", request, message: parseLumaError(error).message });
+    }
+  }, []);
 
-  // Reset transient framing state and (re)load ports each time the dialog opens.
   useEffect(() => {
     if (!open) return;
     setShowAdvanced(false);
     void refresh();
+    return () => dispatch({ type: "close" });
   }, [open, refresh]);
 
   const baudValid =
@@ -132,21 +120,24 @@ export function SerialConnectDialog() {
             <Usb size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
             <select
               value={path}
-              onChange={(event) => setPath(event.target.value)}
+              onChange={(event) => dispatch({ type: "select", path: event.target.value })}
               disabled={ports.length === 0}
               aria-label="Serial port"
+              aria-busy={loading}
               className="w-full appearance-none rounded-md border border-border bg-background py-2 pl-8 pr-8 text-sm outline-none focus:border-accent disabled:opacity-60"
             >
-              {ports.length === 0 ? (
-                <option value="">No serial ports detected</option>
-              ) : (
-                ports.map((port) => (
-                  <option key={port.path} value={port.path}>
-                    {port.path}
-                    {port.kind !== "unknown" ? ` (${port.kind})` : ""}
-                  </option>
-                ))
+              {!path && (
+                <option value="" disabled>
+                  {loading ? "Checking serial ports…" : listError ? "Ports unavailable"
+                    : ports.length ? "Choose a serial port" : "No serial ports detected"}
+                </option>
               )}
+              {ports.map((port) => (
+                <option key={port.path} value={port.path}>
+                  {port.path}
+                  {port.kind !== "unknown" ? ` (${port.kind})` : ""}
+                </option>
+              ))}
             </select>
             <ChevronDown size={15} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-muted" />
           </div>
@@ -163,6 +154,11 @@ export function SerialConnectDialog() {
         </button>
       </div>
 
+      {!path && ports.length > 0 && (
+        <p role="status" className="mt-2 text-xs text-muted">
+          The previous port is unavailable. Choose a port to continue.
+        </p>
+      )}
       {listError && (
         <p role="alert" className="mt-2 text-xs text-danger">
           {listError}

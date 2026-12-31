@@ -29,7 +29,9 @@ Luma account or paid cloud service.
   forward, Shift+Enter moves back, and Escape returns to the terminal.
   The count stops at 1,000 highlights. You can keep navigating beyond them.
 - Clickable links, configurable scrollback, and WebGL rendering where available
-- Serial terminals with selectable port and baud rate
+- Serial terminals with selectable port and baud rate. Refresh keeps the
+  chosen port if available. If the port disappears, choose a new one before
+  connecting.
 - Input stays in order within each pane. Restarting a terminal discards input
   left over from its previous process. If a write fails, Luma drops queued
   input and warns you to check the prompt before trying again.
