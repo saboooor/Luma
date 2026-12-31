@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 type Props<T> = {
   viewport: RefObject<HTMLDivElement | null>;
@@ -23,7 +23,9 @@ export function HostGrid<T extends { id: string }>({
   const count = items.length;
   const firstId = items[0]?.id;
 
-  useLayoutEffect(() => {
+  // Cached hosts can mount with their parent. The viewport ref is attached
+  // after child layout effects, so subscribe once the parent has committed.
+  useEffect(() => {
     const body = viewport.current;
     const list = grid.current;
     const card = list?.firstElementChild;

@@ -39,6 +39,7 @@ import {
 import { cn } from "../../lib/utils";
 import { ContextMenu, type MenuAction } from "../../components/ContextMenu";
 import { deferredDialog } from "../../components/deferredDialog";
+import { searchHosts } from "./hostSearch";
 import { HostGrid } from "./HostGrid";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { useUiStore } from "../../stores/uiStore";
@@ -62,16 +63,6 @@ const GroupDialog = deferredDialog(() =>
 const PortForwardsDialog = deferredDialog(() =>
   import("../portForwards/PortForwardsDialog").then((m) => m.PortForwardsDialog),
 );
-
-function matchesQuery(host: Host, q: string): boolean {
-  if (!q) return true;
-  const needle = q.toLowerCase();
-  return (
-    host.name.toLowerCase().includes(needle) ||
-    host.hostname.toLowerCase().includes(needle) ||
-    host.tags.some((t) => t.toLowerCase().includes(needle))
-  );
-}
 
 export function HostsPanel({ viewport }: { viewport: RefObject<HTMLDivElement | null> }) {
   const openSshSession = useSessionStore((s) => s.openSshSession);
@@ -170,7 +161,7 @@ export function HostsPanel({ viewport }: { viewport: RefObject<HTMLDivElement | 
   };
 
   const searching = query.trim().length > 0;
-  const filtered = allHosts.filter((h) => matchesQuery(h, query.trim()));
+  const filtered = useMemo(() => searchHosts(allHosts, query), [allHosts, query]);
 
   const currentGroup = currentGroupId
     ? allGroups.find((group) => group.id === currentGroupId) ?? null
@@ -252,7 +243,7 @@ export function HostsPanel({ viewport }: { viewport: RefObject<HTMLDivElement | 
           setQuery(e.target.value);
           if (viewport.current) viewport.current.scrollTop = 0;
         }}
-        placeholder="Search name, host, tag…"
+        placeholder="Search name, host, username, tag…"
         aria-label="Search hosts"
         className="h-11 w-full rounded-xl border border-border bg-raised px-4 text-sm outline-none placeholder:text-muted focus:border-accent"
       />
@@ -506,7 +497,7 @@ function FolderCard({ group, groups, hosts, active, onOpen, onRename, onDelete, 
         <button
           type="button"
           aria-label={`${group.name} folder actions`}
-          className="invisible rounded p-1 text-muted hover:text-foreground group-hover/folder:visible group-focus-within/folder:visible [@media(hover:none)]:visible"
+          className="opacity-0 data-[state=open]:opacity-100 rounded p-1 text-muted hover:text-foreground group-hover/folder:opacity-100 group-focus-within/folder:opacity-100 [@media(hover:none)]:opacity-100"
         >
           <MoreHorizontal size={15} />
         </button>
@@ -601,7 +592,7 @@ function HostRow({
           "shrink-0 rounded p-0.5",
           host.favorite
             ? "text-accent"
-            : "invisible text-muted hover:text-foreground group-hover/row:visible group-focus-within/row:visible [@media(hover:none)]:visible",
+            : "opacity-0 text-muted hover:text-foreground group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100",
         )}
       >
         <Star size={13} fill={host.favorite ? "currentColor" : "none"} />
@@ -612,7 +603,7 @@ function HostRow({
           <button
             type="button"
             aria-label={`${host.name} actions`}
-            className="invisible shrink-0 rounded p-0.5 text-muted hover:text-foreground group-hover/row:visible group-focus-within/row:visible [@media(hover:none)]:visible"
+            className="opacity-0 data-[state=open]:opacity-100 shrink-0 rounded p-0.5 text-muted hover:text-foreground group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100"
           >
             <MoreHorizontal size={14} />
           </button>

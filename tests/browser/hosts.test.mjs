@@ -93,6 +93,9 @@ test("large host lists keep the last entry and keyboard actions within reach", a
   await page.getByRole("menuitem", { name: "Port forwarding" }).waitFor();
   await page.keyboard.press("Escape");
   await page.getByRole("menu").waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    document.activeElement.getAttribute("aria-label") === "Storage 02499 actions",
+  );
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Home");
@@ -105,6 +108,9 @@ test("large host lists keep the last entry and keyboard actions within reach", a
     assert.doesNotMatch(await focused(page), new RegExp("Storage 0000" + columns));
     await page.keyboard.press("Home");
   }
+  await connect(page, hosts[1]).focus();
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Storage 00000 actions");
   await page.getByLabel("Search hosts", { exact: true }).fill("label-2499");
   await connect(page, hosts.at(-1)).waitFor();
   assert.equal(await page.locator('[draggable="true"][aria-selected]').count(), 1);
@@ -138,4 +144,78 @@ test("scrolling keeps a focused card and a multi-host drag source mounted", asyn
     [hosts[0].id, hosts[312].id, hosts[972].id]);
   await source.dispatchEvent("dragend", { dataTransfer: drag });
   await drag.dispose();
+});
+
+test("SFTP shows a connection failure even when the last host was below the fold", async (t) => {
+  const hosts = savedHosts(750);
+  const page = await app.open(t, { hosts });
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (cmd, args) => {
+      if (cmd !== "sftp_connect") return invoke(cmd, args);
+      fixture.attempted = args.hostId;
+      throw { category: "timeout", message: "Timed out" };
+    };
+  });
+  await page.getByLabel("Toggle SFTP section").click();
+  await page.getByText(hosts.at(-1).name, { exact: true }).click();
+  const error = page.getByText("The connection timed out before it could be established.");
+  await error.waitFor();
+  assert.equal(await page.evaluate(() => fixture.attempted), hosts.at(-1).id);
+  await page.waitForFunction(() => {
+    const button = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Dismiss");
+    return button && button.getBoundingClientRect().top > 0;
+  });
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await error.waitFor({ state: "hidden" });
+});
+
+for (const mode of ["New tab", "SFTP"]) {
+  test(mode + " searches all saved hosts even when the recent list is short", async (t) => {
+    const hosts = savedHosts(2_500);
+    const recent = [hosts[100], hosts[12]];
+    const page = await app.open(t, { hosts, recent });
+    const sftp = mode === "SFTP";
+    await page.getByRole("button", { name: sftp ? "Toggle SFTP section" : mode, exact: true }).click();
+    const list = page.getByRole("list", { name: sftp ? "SFTP hosts" : "Recent connections" });
+    const first = list.locator("li").first().getByRole("button");
+    await first.waitFor();
+    assert.match(await first.innerText(), /Storage 00100/);
+    assert.ok(await list.getByRole("button").count() < 80);
+    const search = page.getByLabel(sftp ? "Search SFTP hosts" : "Search hosts and workspace templates");
+    await search.fill("  files ");
+    const results = page.getByRole("list", { name: sftp ? "SFTP hosts" : "Search results" });
+    await results.locator('[aria-setsize="2500"]').first().waitFor();
+    assert.ok(await results.getByRole("button").count() < 80);
+    await results.getByRole("button").first().focus();
+    await page.keyboard.press("End");
+    assert.match(await focused(page), /Storage 02499/);
+    await search.fill("LABEL-1324");
+    await page.getByText("Storage 01324", { exact: true }).waitFor();
+    assert.equal(await results.getByRole("button").count(), 1);
+    await search.fill("Unknown storage");
+    await page.getByText(/No (matching hosts|hosts match)/).waitFor();
+    await search.clear();
+    await first.waitFor();
+    assert.match(await first.innerText(), /Storage 00100/);
+  });
+}
+
+test("pickers opened with cached hosts can scroll directly to the middle of the list", async (t) => {
+  const page = await app.open(t, { hosts: savedHosts(1_200) });
+  await page.getByRole("list", { name: "Saved hosts" }).waitFor();
+  for (const [button, label] of [["Toggle SFTP section", "SFTP hosts"], ["New tab", "Recent connections"]]) {
+    await page.getByRole("button", { name: button, exact: true }).click();
+    const list = page.getByRole("list", { name: label });
+    const height = await list.evaluate((grid) => {
+      const body = grid.closest(".overflow-y-auto");
+      const top = grid.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      body.scrollTop += top + grid.scrollHeight / 2;
+      return grid.scrollHeight;
+    });
+    assert.ok(height > 20_000, label + " list was only " + height + "px tall");
+    await list.getByText("Storage 00600", { exact: true }).waitFor();
+    assert.ok(await list.getByRole("button").count() < 80);
+  }
 });

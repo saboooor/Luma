@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Cable, Clock3, FolderKanban, Search, Server, SquareTerminal, Star, X } from "lucide-react";
+import { HostGrid } from "../hosts/HostGrid";
+import { searchHosts } from "../hosts/hostSearch";
 import { useHostGroups, useHosts, useRecentHosts } from "../../hooks/useHosts";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -7,6 +9,7 @@ import { cn } from "../../lib/utils";
 
 export function NewTabLauncher({ active }: { active: boolean }) {
   const [query, setQuery] = useState("");
+  const viewport = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const { data: hosts = [] } = useHosts();
   const { data: recent = [] } = useRecentHosts();
@@ -22,14 +25,10 @@ export function NewTabLauncher({ active }: { active: boolean }) {
   }, [active]);
 
   const needle = query.trim().toLowerCase();
-  const matchingHosts = useMemo(() => {
-    const source = needle ? hosts : recent.length ? recent : hosts;
-    return source.filter((host) =>
-      [host.name, host.hostname, host.username, ...host.tags]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(needle)),
-    );
-  }, [hosts, recent, needle]);
+  const matchingHosts = useMemo(
+    () => !needle && recent.length ? recent : searchHosts(hosts, needle),
+    [hosts, recent, needle],
+  );
   const matchingGroups = groups.filter((group) =>
     group.name.toLowerCase().includes(needle),
   );
@@ -58,14 +57,17 @@ export function NewTabLauncher({ active }: { active: boolean }) {
           <X size={16} />
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-3">
+      <div ref={viewport} className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-3">
       <div className="mx-auto w-full max-w-3xl">
         <div className="relative">
           <Search size={16} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-muted" />
           <input
             ref={inputRef}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              if (viewport.current) viewport.current.scrollTop = 0;
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && matchingHosts[0]) connect(matchingHosts[0]);
             }}
@@ -114,18 +116,28 @@ export function NewTabLauncher({ active }: { active: boolean }) {
 
         <section className="mt-5 rounded-2xl border border-border bg-surface p-3">
           <h2 className="flex items-center gap-2 px-2 pb-2 text-xs font-semibold uppercase tracking-wider text-muted">{needle ? <Search size={14} /> : <Clock3 size={14} />} {needle ? "Search results" : "Recent connections"}</h2>
-          <div className="space-y-1">
-            {matchingHosts.map((host) => (
-              <button key={host.id} type="button" onClick={() => connect(host)} className="group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-raised">
-                <span className={cn("flex h-8 w-8 items-center justify-center rounded-lg bg-raised text-muted group-hover:text-accent", host.favorite && "text-amber-400")}>
-                  {host.favorite ? <Star size={15} fill="currentColor" /> : <Server size={15} />}
-                </span>
-                <span className="min-w-0"><span className="block truncate text-sm font-medium">{host.name}</span><span className="block truncate text-xs text-muted">{host.username ? `${host.username}@` : ""}{host.hostname}:{host.port}</span></span>
-                <span className="ml-auto text-xs text-muted">SSH</span>
-              </button>
-            ))}
-            {matchingHosts.length === 0 && <p className="px-3 py-8 text-center text-sm text-muted">No hosts match “{query}”.</p>}
-          </div>
+          {matchingHosts.length ? (
+            <HostGrid
+              viewport={viewport}
+              items={matchingHosts}
+              label={needle ? "Search results" : "Recent connections"}
+              className="gap-1"
+            >
+              {(host) => (
+                <button type="button" onClick={() => connect(host)} className="group flex h-14 w-full items-center gap-3 rounded-xl px-3 text-left hover:bg-raised">
+                  <span className={cn("flex h-8 w-8 items-center justify-center rounded-lg bg-raised text-muted group-hover:text-accent", host.favorite && "text-amber-400")}>
+                    {host.favorite ? <Star size={15} fill="currentColor" /> : <Server size={15} />}
+                  </span>
+                  <span className="min-w-0"><span className="block truncate text-sm font-medium">{host.name}</span><span className="block truncate text-xs text-muted">{host.username ? `${host.username}@` : ""}{host.hostname}:{host.port}</span></span>
+                  <span className="ml-auto text-xs text-muted">SSH</span>
+                </button>
+              )}
+            </HostGrid>
+          ) : (
+            <p className="px-3 py-8 text-center text-sm text-muted">
+              {needle ? `No hosts match “${query}”.` : "No saved hosts."}
+            </p>
+          )}
         </section>
       </div>
       </div>
