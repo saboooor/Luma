@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   Cable,
@@ -27,6 +27,7 @@ import { useHosts } from "../../hooks/useHosts";
 import { useSnippets } from "../../hooks/useSnippets";
 import { useUpdaterStore } from "../../stores/updaterStore";
 import { cn } from "../../lib/utils";
+import { commandIndex, moveCommand } from "./commandSelection";
 
 type Command = {
   id: string;
@@ -60,7 +61,7 @@ export function CommandPalette() {
 
 function PaletteBody({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -81,51 +82,46 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
     );
   }, [commands, query]);
 
-  useEffect(() => {
-    setActive(0);
-  }, [query]);
-
-  useEffect(() => {
+  const active = commandIndex(filtered, selectedId);
+  const activeId = filtered[active]?.id;
+  useLayoutEffect(() => {
+    if (!activeId) return;
+    // Pin even the first result when it arrives after an empty search.
+    if (selectedId === null) setSelectedId(activeId);
     const el = listRef.current?.querySelector<HTMLElement>(
       `[data-index="${active}"]`,
     );
     el?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+  }, [active, activeId, selectedId]);
 
-  const runAt = (index: number) => {
-    const command = filtered[index];
-    if (command) command.run();
-  };
-
-  const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === "ArrowDown") {
+  const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.key === "Enter") {
       event.preventDefault();
-      setActive((prev) => Math.min(prev + 1, filtered.length - 1));
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setActive((prev) => Math.max(prev - 1, 0));
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      runAt(active);
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      setActive(0);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      setActive(filtered.length - 1);
+      filtered[active]?.run();
+      return;
     }
+    const next = moveCommand(event.key, active, filtered.length);
+    if (next === undefined) return;
+    event.preventDefault();
+    setSelectedId(filtered[next].id);
   };
 
   let lastGroup = "";
 
   return (
-    <div onKeyDown={onKeyDown}>
+    <div>
       <div className="flex items-center gap-2 border-b border-border px-3.5 py-3">
         <Search size={16} className="shrink-0 text-muted" />
         <input
           ref={inputRef}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={onKeyDown}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setSelectedId(null);
+          }}
           placeholder="Type a command…"
           aria-label="Search commands"
           role="combobox"
@@ -133,7 +129,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
           aria-controls="command-palette-list"
           aria-autocomplete="list"
           aria-activedescendant={
-            filtered.length > 0 ? `command-option-${active}` : undefined
+            active >= 0 ? `command-option-${active}` : undefined
           }
           className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted"
         />
@@ -147,6 +143,11 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
         </button>
       </div>
 
+      {active < 0 && filtered.length > 0 && (
+        <p role="status" className="px-4 py-2 text-xs text-muted">
+          The previous command is unavailable. Choose another command.
+        </p>
+      )}
       <div
         ref={listRef}
         id="command-palette-list"
@@ -175,7 +176,8 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
                   id={`command-option-${index}`}
                   aria-selected={index === active}
                   data-index={index}
-                  onMouseMove={() => setActive(index)}
+                  tabIndex={-1}
+                  onMouseMove={() => setSelectedId(command.id)}
                   onClick={() => command.run()}
                   className={cn(
                     "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm",
