@@ -16,6 +16,7 @@ import {
   SquareTerminal,
   X,
 } from "lucide-react";
+import { terminalManager } from "../terminal/terminalManager";
 import { useUiStore } from "../../stores/uiStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useSftpStore } from "../../stores/sftpStore";
@@ -210,7 +211,9 @@ function useCommands(onClose: () => void): Command[] {
   const closeTab = useSessionStore((s) => s.closeTab);
   const moveActivePaneToNext = useSessionStore((s) => s.moveActivePaneToNext);
   const activeTabId = useSessionStore((s) => s.activeTabId);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const searchableSessionId = useSessionStore((s) =>
+    s.activeSessionId && terminalManager.hasSession(s.activeSessionId) ? s.activeSessionId : null,
+  );
 
   const openTerminalSearch = useUiStore((s) => s.openTerminalSearch);
   const openSerialConnect = useUiStore((s) => s.openSerialConnect);
@@ -310,14 +313,14 @@ function useCommands(onClose: () => void): Command[] {
           run: wrap(() => activeTabId && closeTab(activeTabId)),
         },
       );
-      if (activeSessionId) {
+      if (searchableSessionId) {
         commands.push({
           id: "search-terminal",
           group: "Layout",
           label: "Search terminal",
           hint: "Ctrl+Shift+F",
           icon: <Search size={15} />,
-          run: wrap(() => openTerminalSearch(activeSessionId)),
+          run: wrap(() => openTerminalSearch(searchableSessionId)),
         });
       }
     }
@@ -424,7 +427,7 @@ function useCommands(onClose: () => void): Command[] {
     hosts,
     snippets,
     activeTabId,
-    activeSessionId,
+    searchableSessionId,
     onClose,
     openLocalSession,
     openSshSession,

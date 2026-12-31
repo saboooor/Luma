@@ -151,6 +151,7 @@ export function PaneView({
       label: "Search",
       icon: <Search size={15} />,
       hint: "Ctrl+Shift+F",
+      disabled: !terminalManager.hasSession(session.id),
       onSelect: () => {
         onFocus();
         openTerminalSearch(session.id);

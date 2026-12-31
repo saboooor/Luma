@@ -77,11 +77,10 @@ body {
   border-radius: 3px;
 }
 
-/* xterm.js owns focus/selection inside the terminal viewport; never draw the
-   app focus ring on its internal nodes. */
-.xterm,
-.xterm * {
-  outline: none !important;
+/* Suppress the app's focus ring while keeping search match outlines visible. */
+.xterm:focus-visible,
+.xterm :focus-visible {
+  outline: none;
 }
 
 /* The main region is a skip-link target, not an interactive control; don't ring

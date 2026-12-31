@@ -13,6 +13,7 @@ import {
   type ShellRef,
 } from "../../lib/terminal";
 import { createTerminalRun } from "./terminalRun";
+import { highlightLimit, startSearch, type SearchResult } from "./terminalSearch";
 import { spawnSsh, type SshRemoteOsId } from "../../lib/ssh";
 import {
   killSerial,
@@ -434,7 +435,7 @@ export const terminalManager = {
       theme: currentTheme(),
     });
     const fit = new FitAddon();
-    const search = new SearchAddon();
+    const search = new SearchAddon({ highlightLimit });
     term.loadAddon(fit);
     term.loadAddon(search);
     term.loadAddon(
@@ -632,16 +633,9 @@ export const terminalManager = {
     return spawnBackend(session);
   },
 
-  findNext(sessionId: string, query: string, incremental = false): void {
-    sessions.get(sessionId)?.search.findNext(query, { incremental });
-  },
-
-  findPrevious(sessionId: string, query: string): void {
-    sessions.get(sessionId)?.search.findPrevious(query);
-  },
-
-  clearSearch(sessionId: string): void {
-    sessions.get(sessionId)?.search.clearDecorations();
+  startSearch(sessionId: string, onResult: (result: SearchResult) => void) {
+    const session = sessions.get(sessionId);
+    return session && startSearch(session, onResult);
   },
 
   dispose(sessionId: string): void {

@@ -21,8 +21,11 @@ Luma account or paid cloud service.
 - Tabs and horizontal or vertical split panes. Focus a divider to resize with
   the arrow keys, hold Shift for larger steps, or press Home or End to move
   to either limit.
-- Terminal search, clickable links, configurable scrollback, and WebGL
-  rendering where available
+- Press Ctrl+Shift+F (Cmd+Shift+F on macOS) to search the active terminal.
+  Use **Match case** or **Whole words** to narrow the results. Enter moves
+  forward, Shift+Enter moves back, and Escape returns to the terminal.
+  The count stops at 1,000 highlights. You can keep navigating beyond them.
+- Clickable links, configurable scrollback, and WebGL rendering where available
 - Serial terminals with selectable port and baud rate
 - Input stays in order within each pane. Restarting a terminal discards input
   left over from its previous process. If a write fails, Luma drops queued
