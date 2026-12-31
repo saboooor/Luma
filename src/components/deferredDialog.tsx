@@ -6,13 +6,16 @@ type DialogProps = { open: boolean; onOpenChange: (open: boolean) => void };
 
 /** Defer both the form and its queries. Closing while loading cancels the
  * pending presentation, including when a different dialog opens next. */
-export function deferredDialog<P extends DialogProps>(load: () => Promise<ComponentType<P>>) {
+export function deferredDialog<P extends DialogProps>(
+  load: () => Promise<ComponentType<P>>,
+  { title = "Host tools", keepMounted = false }: { title?: string; keepMounted?: boolean } = {},
+) {
   return function DeferredDialog(props: P) {
     const { View, retry } = useDeferredComponent(load, props.open);
+    if (View && View !== "failed" && (props.open || keepMounted)) return <View {...props} />;
     if (!props.open) return null;
-    if (View && View !== "failed") return <View {...props} />;
     return (
-      <Modal open onOpenChange={props.onOpenChange} title="Host tools" size="sm">
+      <Modal open onOpenChange={props.onOpenChange} title={title} size="sm">
         {View === "failed" ? (
           <div role="alert" className="flex items-center justify-between gap-3 text-sm">
             <p>Luma couldn’t load this dialog.</p>

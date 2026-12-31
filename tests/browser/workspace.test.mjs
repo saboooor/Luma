@@ -218,3 +218,51 @@ test("serial scans reject stale results and require a fresh choice after unplugg
   assert(await connect.isEnabled());
   assert.equal(await page.evaluate(() => fixture.calls.includes("serial_spawn")), false);
 });
+
+test("serial setup can retry a missing dialog and keeps settings across fresh scans", async (t) => {
+  const page = await app.open(t, { failOnce: "SerialConnectDialog" });
+  const open = async () => (await palette(page, "Open serial terminal")).press("Enter");
+  const port = page.getByLabel("Serial port", { exact: true });
+  const baud = page.getByLabel("Custom baud rate");
+  await open();
+  await page.getByRole("alert").getByText("Luma couldn’t load this dialog.").waitFor();
+  assert.equal(await page.evaluate(() => fixture.scans.length), 0);
+  await button(page, "Retry").click();
+  await page.waitForFunction(() => fixture.scans.length === 1);
+  await page.evaluate(() => fixture.scans[0].resolve([{ path: "A" }, { path: "B" }]));
+  await port.selectOption("B");
+  await baud.fill("38400");
+  await button(page, "Cancel").click();
+  await open();
+  await page.waitForFunction(() => fixture.scans.length === 2);
+  assert(await button(page, "Connect").isDisabled());
+  await page.evaluate(() => fixture.scans[1].resolve([{ path: "A" }, { path: "B" }]));
+  await page.waitForFunction(() => document.querySelector('[aria-label="Serial port"]').value === "B");
+  assert.equal(await baud.inputValue(), "38400");
+  await page.keyboard.press("Escape");
+  await port.waitFor({ state: "hidden" });
+});
+
+test("closing serial setup while its form loads cannot start a background scan", async (t) => {
+  const page = await app.open(t);
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  await page.route("**/SerialConnectDialog-*.js", async (route) => {
+    await blocked;
+    await route.fallback();
+  });
+  try {
+    await (await palette(page, "Open serial terminal")).press("Enter");
+    await page.getByRole("dialog", { name: "Serial terminal" }).getByText("Opening…").waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    const loaded = page.waitForEvent("requestfinished", (request) => request.url().includes("/SerialConnectDialog-"));
+    release();
+    await loaded;
+  } finally {
+    release();
+  }
+  assert.equal(await page.evaluate(() => fixture.scans.length), 0);
+  await (await palette(page, "Open serial terminal")).press("Enter");
+  await page.waitForFunction(() => fixture.scans.length === 1);
+});

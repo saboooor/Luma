@@ -17,11 +17,18 @@ import { HostsScreen } from "../features/hosts/HostsScreen";
 import { SectionScreen } from "../features/workspace/SectionScreen";
 import { SnippetRunner } from "../features/snippets/SnippetRunner";
 import { CommandPalette } from "../features/palette/CommandPalette";
-import { SerialConnectDialog } from "../features/terminal/SerialConnectDialog";
+import { deferredDialog } from "../components/deferredDialog";
 import { SyncDialogs } from "../features/sync/SyncDialogs";
 import { UpdateBanner } from "../features/updater/UpdateBanner";
 import { useUpdaterStore } from "../stores/updaterStore";
 import { hasPlatformModifier } from "../lib/platform";
+
+// Keep the chosen port and line settings across opens without loading or
+// scanning for serial devices when the app starts.
+const SerialConnectDialog = deferredDialog(
+  () => import("../features/terminal/SerialConnectDialog").then((m) => m.SerialConnectDialog),
+  { title: "Serial terminal", keepMounted: true },
+);
 
 export function Layout() {
   // Applies the persisted theme to <html> and tracks system changes.
@@ -29,6 +36,8 @@ export function Layout() {
   const mainView = useUiStore((s) => s.mainView);
   const hasTabs = useSessionStore((s) => s.tabs.length > 0);
   const navOpen = useUiStore((s) => s.navOpen);
+  const serialOpen = useUiStore((s) => s.serialConnectOpen);
+  const closeSerial = useUiStore((s) => s.closeSerialConnect);
   const { data: settings } = useSettings();
 
   // Push persisted terminal settings into the manager (outside React state).
@@ -210,7 +219,7 @@ export function Layout() {
         </main>
       </div>
       <CommandPalette />
-      <SerialConnectDialog />
+      <SerialConnectDialog open={serialOpen} onOpenChange={(open) => !open && closeSerial()} />
       <SnippetRunner />
       <SyncDialogs />
       <UpdateBanner />

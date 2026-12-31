@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
 import { Cable, ChevronDown, ChevronUp, RefreshCw, Usb } from "lucide-react";
 import { Modal } from "../../components/Modal";
-import { useUiStore } from "../../stores/uiStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { parseLumaError } from "../../lib/hosts";
 import {
@@ -30,9 +29,10 @@ const FLOW_CONTROLS: SerialFlowControl[] = ["none", "software", "hardware"];
  * connect it hands a SerialConfig to the session store; the resulting session's
  * bytes flow backend -> Channel -> xterm.js and never through React state.
  */
-export function SerialConnectDialog() {
-  const open = useUiStore((s) => s.serialConnectOpen);
-  const closeSerialConnect = useUiStore((s) => s.closeSerialConnect);
+export function SerialConnectDialog({ open, onOpenChange }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const openSerialSession = useSessionStore((s) => s.openSerialSession);
 
   const [list, dispatch] = useReducer(updatePorts, initialPorts);
@@ -82,13 +82,13 @@ export function SerialConnectDialog() {
     // Errors after spawn (backend `serial` / `invalid-input`) surface in the
     // pane's disconnect banner with a Restart affordance, like other sessions.
     void openSerialSession(config);
-    closeSerialConnect();
+    onOpenChange(false);
   };
 
   return (
     <Modal
       open={open}
-      onOpenChange={(next) => !next && closeSerialConnect()}
+      onOpenChange={onOpenChange}
       title="Serial terminal"
       description="Open a session on a local serial port."
       size="md"
@@ -96,7 +96,7 @@ export function SerialConnectDialog() {
         <>
           <button
             type="button"
-            onClick={() => closeSerialConnect()}
+            onClick={() => onOpenChange(false)}
             className="rounded-md border border-border px-3 py-1.5 text-sm text-muted hover:text-foreground"
           >
             Cancel
