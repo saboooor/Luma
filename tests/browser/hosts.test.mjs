@@ -219,3 +219,39 @@ test("pickers opened with cached hosts can scroll directly to the middle of the 
     assert.ok(await list.getByRole("button").count() < 80);
   }
 });
+
+test("large folders show nested counts and cannot be moved into their own descendants", async (t) => {
+  const groups = Array.from({ length: 500 }, (_, i) => ({
+    id: "group-" + i, name: "Team " + i, parentId: null, sortOrder: i,
+  }));
+  groups.push(
+    { id: "child", name: "Branch", parentId: "group-499", sortOrder: 0 },
+    { id: "leaf", name: "Leaf", parentId: "child", sortOrder: 0 },
+  );
+  const hosts = savedHosts(142);
+  hosts[1].groupId = "leaf";
+  hosts[2].groupId = "group-499";
+  const page = await app.open(t, { groups, hosts });
+  const last = page.getByRole("button", { name: "Team 499 2 hosts · 1 folder", exact: true });
+  await last.waitFor();
+  await last.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  const parent = page.getByRole("combobox", { name: "Parent group" });
+  await parent.waitFor();
+  const excluded = await parent.locator("option").evaluateAll((options) =>
+    options.map((o) => o.value).filter((id) => ["group-499", "child", "leaf"].includes(id)),
+  );
+  assert.deepEqual(excluded, []);
+  assert.ok(await page.locator('button[aria-label$="folder actions"]').count() < 75);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByText("Team 0", { exact: true }).click();
+  await page.getByText(/This folder is empty/).waitFor();
+  await page.getByRole("navigation", { name: "Group path" }).getByRole("button", { name: "Hosts" }).click();
+  await page.getByRole("button", { name: "Team 0 0 hosts", exact: true }).focus();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Branch 1 host · 1 folder", exact: true }).waitFor();
+  await connect(page, hosts[1]).waitFor();
+  await connect(page, hosts[2]).waitFor();
+  assert.equal(await page.locator("[draggable=true][aria-selected]").count(), 2);
+});

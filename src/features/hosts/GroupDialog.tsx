@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Modal } from "../../components/Modal";
 import {
@@ -8,6 +8,7 @@ import {
   type HostGroup,
 } from "../../lib/hosts";
 import { useInvalidateHosts } from "../../hooks/useHosts";
+import { parentChoices } from "./hostFolders";
 import { TextField } from "./fields";
 
 /** Create or rename a host group. */
@@ -28,11 +29,12 @@ export function GroupDialog({
   const invalidate = useInvalidateHosts();
   const [name, setName] = useState("");
   const [parentId, setParentId] = useState("");
+  const parents = useMemo(() => parentChoices(groups, group?.id), [groups, group?.id]);
 
   useEffect(() => {
     if (open) {
       setName(group?.name ?? "");
-      setParentId(group?.parentId ?? initialParentId ?? "");
+      setParentId((group ? group.parentId : initialParentId) ?? "");
     }
   }, [open, group, initialParentId]);
 
@@ -98,7 +100,7 @@ export function GroupDialog({
           className="w-full rounded-md border border-border bg-background px-2.5 py-2 text-sm outline-none focus:border-accent"
         >
           <option value="">None (top level)</option>
-          {groups.filter((candidate) => candidate.id !== group?.id).map((candidate) => (
+          {parents.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
           ))}
         </select>

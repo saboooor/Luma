@@ -39,6 +39,7 @@ import {
 import { cn } from "../../lib/utils";
 import { ContextMenu, type MenuAction } from "../../components/ContextMenu";
 import { deferredDialog } from "../../components/deferredDialog";
+import { hostFolderView } from "./hostFolders";
 import { searchHosts } from "./hostSearch";
 import { HostGrid } from "./HostGrid";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -75,7 +76,7 @@ export function HostsPanel({ viewport }: { viewport: RefObject<HTMLDivElement | 
   const { data: ssh } = useSshDetect();
 
   const allHosts = useMemo(() => hosts ?? [], [hosts]);
-  const allGroups = groups ?? [];
+  const allGroups = useMemo(() => groups ?? [], [groups]);
 
   const [query, setQuery] = useState("");
   const [currentGroupId, setCurrentGroupId] = useState<string | null>(null);
@@ -163,17 +164,10 @@ export function HostsPanel({ viewport }: { viewport: RefObject<HTMLDivElement | 
   const searching = query.trim().length > 0;
   const filtered = useMemo(() => searchHosts(allHosts, query), [allHosts, query]);
 
-  const currentGroup = currentGroupId
-    ? allGroups.find((group) => group.id === currentGroupId) ?? null
-    : null;
-  const childGroups = allGroups.filter((group) => group.parentId === currentGroupId);
-  const visibleGroupIds = currentGroupId
-    ? descendantGroupIds(currentGroupId, allGroups)
-    : null;
-  const visibleHosts = visibleGroupIds
-    ? allHosts.filter((host) => host.groupId !== null && visibleGroupIds.has(host.groupId))
-    : allHosts;
-  const breadcrumbs = currentGroup ? groupPath(currentGroup, allGroups) : [];
+  const { currentGroup, breadcrumbs, folders, visibleHosts } = useMemo(
+    () => hostFolderView(allHosts, allGroups, currentGroupId),
+    [allHosts, allGroups, currentGroupId],
+  );
 
   const clearSelection = () => {
     setSelectedHostIds(new Set());
@@ -329,7 +323,35 @@ export function HostsPanel({ viewport }: { viewport: RefObject<HTMLDivElement | 
             <button type="button" onClick={() => openFolder(null)} onDragOver={(e) => { if (draggingHostIds.length) { e.preventDefault(); setDropTargetId(null); } }} onDrop={(e) => dropHosts(e, null)} className={cn("flex items-center gap-1 rounded-md px-2 py-1 hover:bg-raised hover:text-foreground", dropTargetId === null && "bg-accent/15 text-accent")}><Home size={14} /> Hosts</button>
             {breadcrumbs.map((group) => <span key={group.id} className="flex items-center gap-1"><ChevronRight size={13} /><button type="button" onClick={() => openFolder(group.id)} className="rounded-md px-2 py-1 hover:bg-raised hover:text-foreground">{group.name}</button></span>)}
           </nav>
-          {childGroups.length > 0 && <section><h2 className="mb-3 text-sm font-semibold">Folders</h2><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{childGroups.map((group) => <FolderCard key={group.id} group={group} groups={allGroups} hosts={allHosts} active={dropTargetId === group.id} onOpen={() => openFolder(group.id)} onDragOver={(e) => { if (draggingHostIds.length) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropTargetId(group.id); } }} onDragLeave={() => setDropTargetId(undefined)} onDrop={(e) => dropHosts(e, group.id)} onRename={() => { setGroupDialogGroup(group); setGroupDialogOpen(true); }} onDelete={() => setDeletingGroup(group)} />)}</div></section>}
+          {folders.length > 0 && (
+            <section>
+              <h2 className="mb-3 text-sm font-semibold">Folders</h2>
+              <HostGrid viewport={viewport} items={folders} label="Folders" className="gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {({ group, containedHosts, subgroups }) => (
+                  <FolderCard
+                    group={group}
+                    containedHosts={containedHosts}
+                    subgroups={subgroups}
+                    active={dropTargetId === group.id}
+                    onOpen={() => openFolder(group.id)}
+                    onDragOver={(event) => {
+                      if (!draggingHostIds.length) return;
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "move";
+                      setDropTargetId(group.id);
+                    }}
+                    onDragLeave={() => setDropTargetId(undefined)}
+                    onDrop={(event) => dropHosts(event, group.id)}
+                    onRename={() => {
+                      setGroupDialogGroup(group);
+                      setGroupDialogOpen(true);
+                    }}
+                    onDelete={() => setDeletingGroup(group)}
+                  />
+                )}
+              </HostGrid>
+            </section>
+          )}
           <section>
             <h2 className="px-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
               {currentGroup ? "Hosts in this folder and subfolders" : "All hosts"}
@@ -348,7 +370,7 @@ export function HostsPanel({ viewport }: { viewport: RefObject<HTMLDivElement | 
         onOpenChange={setEditorOpen}
         host={editorHost}
         groups={allGroups}
-        initialGroupId={currentGroupId}
+        initialGroupId={currentGroup?.id ?? null}
         keyReferences={keyReferences ?? []}
         identities={identities ?? []}
         hosts={allHosts}
@@ -367,7 +389,7 @@ export function HostsPanel({ viewport }: { viewport: RefObject<HTMLDivElement | 
         onOpenChange={setGroupDialogOpen}
         group={groupDialogGroup}
         groups={allGroups}
-        initialParentId={currentGroupId}
+        initialParentId={currentGroup?.id ?? null}
       />
       <ConfirmDialog
         open={deletingHost !== null}
@@ -438,36 +460,12 @@ function EmptyHosts({
   );
 }
 
-function groupPath(group: HostGroup, groups: HostGroup[]): HostGroup[] {
-  const byId = new Map(groups.map((candidate) => [candidate.id, candidate]));
-  const path: HostGroup[] = [];
-  let cursor: HostGroup | undefined = group;
-  while (cursor) {
-    path.unshift(cursor);
-    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
-  }
-  return path;
-}
-
-function descendantGroupIds(rootId: string, groups: HostGroup[]): Set<string> {
-  const result = new Set<string>([rootId]);
-  const pending = [rootId];
-  while (pending.length > 0) {
-    const parentId = pending.pop();
-    for (const group of groups) {
-      if (group.parentId === parentId && !result.has(group.id)) {
-        result.add(group.id);
-        pending.push(group.id);
-      }
-    }
-  }
-  return result;
-}
-
-function FolderCard({ group, groups, hosts, active, onOpen, onRename, onDelete, ...dropProps }: {
+function FolderCard({
+  group, containedHosts, subgroups, active, onOpen, onRename, onDelete, ...dropProps
+}: {
   group: HostGroup;
-  groups: HostGroup[];
-  hosts: Host[];
+  containedHosts: number;
+  subgroups: number;
   active: boolean;
   onOpen: () => void;
   onRename: () => void;
@@ -476,9 +474,6 @@ function FolderCard({ group, groups, hosts, active, onOpen, onRename, onDelete, 
   onDragLeave: React.DragEventHandler<HTMLDivElement>;
   onDrop: React.DragEventHandler<HTMLDivElement>;
 }) {
-  const containedGroupIds = descendantGroupIds(group.id, groups);
-  const containedHosts = hosts.filter((host) => host.groupId !== null && containedGroupIds.has(host.groupId)).length;
-  const subgroups = groups.filter((candidate) => candidate.parentId === group.id).length;
   const folderActions: MenuAction[] = [
     { label: "Open", icon: <Folder size={14} />, onSelect: onOpen },
     { label: "Rename", icon: <Pencil size={14} />, onSelect: onRename },
@@ -490,7 +485,7 @@ function FolderCard({ group, groups, hosts, active, onOpen, onRename, onDelete, 
     <div {...dropProps} className={cn("group/folder flex items-center gap-3 rounded-xl bg-raised px-4 py-3 transition hover:ring-1 hover:ring-accent", active && "ring-2 ring-accent bg-accent/10")}>
       <button type="button" onClick={onOpen} onDoubleClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent/20 text-accent"><Folder size={19} fill="currentColor" /></span>
-        <span className="min-w-0"><span className="block truncate text-sm font-semibold text-foreground">{group.name}</span><span className="block text-xs text-muted">{containedHosts} host{containedHosts === 1 ? "" : "s"}{subgroups > 0 ? ` · ${subgroups} folder${subgroups === 1 ? "" : "s"}` : ""}</span></span>
+        <span className="min-w-0"><span className="block truncate text-sm font-semibold text-foreground">{group.name}</span><span className="block truncate text-xs text-muted">{containedHosts} host{containedHosts === 1 ? "" : "s"}{subgroups > 0 ? ` · ${subgroups} folder${subgroups === 1 ? "" : "s"}` : ""}</span></span>
       </button>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger asChild>
