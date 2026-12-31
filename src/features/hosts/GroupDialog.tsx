@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Modal } from "../../components/Modal";
 import {
@@ -24,6 +24,7 @@ export function GroupDialog({
   groups: HostGroup[];
   initialParentId?: string | null;
 }) {
+  const nameRef = useRef<HTMLInputElement>(null);
   const invalidate = useInvalidateHosts();
   const [name, setName] = useState("");
   const [parentId, setParentId] = useState("");
@@ -55,6 +56,7 @@ export function GroupDialog({
 
   return (
     <Modal
+      initialFocus={nameRef}
       open={open}
       onOpenChange={onOpenChange}
       title={group ? "Rename group" : "New group"}
@@ -80,6 +82,7 @@ export function GroupDialog({
       }
     >
       <TextField
+        inputRef={nameRef}
         label="Group name"
         required
         value={name}

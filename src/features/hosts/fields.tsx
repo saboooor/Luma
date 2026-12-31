@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, type Ref } from "react";
 import { cn } from "../../lib/utils";
 
 /*
@@ -8,6 +8,7 @@ import { cn } from "../../lib/utils";
  */
 
 export function TextField({
+  inputRef,
   label,
   value,
   onChange,
@@ -18,6 +19,7 @@ export function TextField({
   required,
   hint,
 }: {
+  inputRef?: Ref<HTMLInputElement>;
   label: string;
   value: string;
   onChange: (value: string) => void;
@@ -39,6 +41,7 @@ export function TextField({
         {hint && <span className="text-[11px] text-muted/80">{hint}</span>}
       </label>
       <input
+        ref={inputRef}
         id={id}
         type={type}
         value={value}

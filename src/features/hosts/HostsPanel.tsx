@@ -38,15 +38,29 @@ import {
 } from "../../hooks/useHosts";
 import { cn } from "../../lib/utils";
 import { ContextMenu, type MenuAction } from "../../components/ContextMenu";
+import { deferredDialog } from "../../components/deferredDialog";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { HostEditorDialog } from "./HostEditorDialog";
-import { KeyReferencesDialog } from "./KeyReferencesDialog";
-import { IdentitiesDialog } from "./IdentitiesDialog";
-import { GroupDialog } from "./GroupDialog";
-import { ImportDialog } from "./ImportDialog";
-import { PortForwardsDialog } from "../portForwards/PortForwardsDialog";
 import { useUiStore } from "../../stores/uiStore";
 import { useTunnelStore } from "../../stores/tunnelStore";
+
+const HostEditorDialog = deferredDialog(() =>
+  import("./HostEditorDialog").then((m) => m.HostEditorDialog),
+);
+const KeyReferencesDialog = deferredDialog(() =>
+  import("./KeyReferencesDialog").then((m) => m.KeyReferencesDialog),
+);
+const IdentitiesDialog = deferredDialog(() =>
+  import("./IdentitiesDialog").then((m) => m.IdentitiesDialog),
+);
+const ImportDialog = deferredDialog(() =>
+  import("./ImportDialog").then((m) => m.ImportDialog),
+);
+const GroupDialog = deferredDialog(() =>
+  import("./GroupDialog").then((m) => m.GroupDialog),
+);
+const PortForwardsDialog = deferredDialog(() =>
+  import("../portForwards/PortForwardsDialog").then((m) => m.PortForwardsDialog),
+);
 
 function matchesQuery(host: Host, q: string): boolean {
   if (!q) return true;
@@ -67,8 +81,6 @@ export function HostsPanel() {
   const { data: hosts } = useHosts();
   const { data: groups } = useHostGroups();
   const { data: ssh } = useSshDetect();
-  const { data: keyReferences } = useKeyReferences();
-  const { data: identities } = useIdentities();
 
   const allHosts = useMemo(() => hosts ?? [], [hosts]);
   const allGroups = groups ?? [];
@@ -89,6 +101,9 @@ export function HostsPanel() {
   const [deletingHost, setDeletingHost] = useState<Host | null>(null);
   const [deletingGroup, setDeletingGroup] = useState<HostGroup | null>(null);
   const [portForwardsHost, setPortForwardsHost] = useState<Host | null>(null);
+
+  const { data: keyReferences } = useKeyReferences(editorOpen || identitiesOpen);
+  const { data: identities } = useIdentities(editorOpen);
 
   const tunnels = useTunnelStore((s) => s.tunnels);
   const runningByHost = useMemo(() => {

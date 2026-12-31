@@ -8,6 +8,9 @@ test("a cold Hosts launch does not load the terminal renderer or secondary scree
   const expectedDeferred = [
     "/@xterm/xterm/",
     "/@xterm/addon-search/",
+    "/src/features/hosts/HostEditorDialog.tsx",
+    "/src/features/hosts/IdentitiesDialog.tsx",
+    "/src/features/hosts/ImportDialog.tsx",
     "/src/features/sftp/SftpScreen.tsx",
     "/src/features/settings/SettingsScreen.tsx",
     "/src/features/keychain/KeychainScreen.tsx",

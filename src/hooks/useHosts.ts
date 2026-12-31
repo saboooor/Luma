@@ -35,14 +35,17 @@ export function useHostGroups() {
   });
 }
 
-export function useKeyReferences() {
+export function useKeyReferences(enabled = true) {
   return useQuery({
     queryKey: KEY_REFERENCES_KEY,
     queryFn: listKeyReferences,
+    enabled,
     staleTime: 30_000,
   });
 }
-export function useIdentities() { return useQuery({ queryKey: IDENTITIES_KEY, queryFn: listIdentities, staleTime: 30_000 }); }
+export function useIdentities(enabled = true) {
+  return useQuery({ queryKey: IDENTITIES_KEY, queryFn: listIdentities, staleTime: 30_000, enabled });
+}
 
 export function useSshDetect() {
   return useQuery({

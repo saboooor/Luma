@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useDeferredComponent } from "../hooks/useDeferredComponent";
 
 const screens = {
   settings: () => import("../features/settings/SettingsScreen").then((m) => m.SettingsScreen),
@@ -10,17 +10,7 @@ const screens = {
 /** Only the requested view waits for its chunk. The workspace, global dialogs
  * and transfer queue continue running even if a view cannot load. */
 export function DeferredScreen({ view }: { view: keyof typeof screens }) {
-  const [Screen, setScreen] = useState<ComponentType | "failed" | null>(null);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    let active = true;
-    void screens[view]().then(
-      (loaded) => { if (active) setScreen(() => loaded); },
-      () => { if (active) setScreen("failed"); },
-    );
-    return () => { active = false; };
-  }, [view, attempt]);
+  const { View: Screen, retry } = useDeferredComponent(screens[view]);
 
   if (Screen === "failed") {
     return (
@@ -29,10 +19,7 @@ export function DeferredScreen({ view }: { view: keyof typeof screens }) {
         <button
           type="button"
           className="rounded-md bg-accent px-3 py-1.5 font-medium text-accent-foreground"
-          onClick={() => {
-            setScreen(null);
-            setAttempt((n) => n + 1);
-          }}
+          onClick={retry}
         >
           Retry
         </button>

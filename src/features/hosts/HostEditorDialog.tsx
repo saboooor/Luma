@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { KeyRound, Plus, Trash2 } from "lucide-react";
 import { Modal } from "../../components/Modal";
@@ -143,6 +143,7 @@ export function HostEditorDialog({
   onManageKeys: () => void;
   initialGroupId?: string | null;
 }) {
+  const nameRef = useRef<HTMLInputElement>(null);
   const invalidate = useInvalidateHosts();
   const [state, setState] = useState<FormState>(() => initialState(host, initialGroupId));
   const [showErrors, setShowErrors] = useState(false);
@@ -184,6 +185,7 @@ export function HostEditorDialog({
 
   return (
     <Modal
+      initialFocus={nameRef}
       open={open}
       onOpenChange={onOpenChange}
       title={host ? "Edit host" : "New host"}
@@ -216,6 +218,7 @@ export function HostEditorDialog({
             {identities.map((identity) => <option key={identity.id} value={identity.id}>{identity.name} ({identity.username})</option>)}
           </SelectField>
           <TextField
+            inputRef={nameRef}
             label="Name"
             required
             value={state.name}

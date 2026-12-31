@@ -995,7 +995,8 @@ The first stable release is complete when:
   Electerm.
 * Frontend startup — The terminal renderer and add-ons load with the first
   pane. A launch checks that the pane still exists before spawning its backend.
-  SFTP, Settings, Keychain and Snippets load on first use. The shared session
+  Host dialogs, SFTP, Settings, Keychain and Snippets load on first use.
+  Identity and key lists are requested when needed. The shared session
   and transfer stores stay available while screens load. The startup test
   inspects the production dependency graph to catch eager imports.
 * CI workflow YAML and the release/signing pipeline were validated by inspection
