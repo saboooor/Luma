@@ -65,10 +65,12 @@ assigned to a host is available only in an SSH session for that host.
 The variable prompt names the destination. Switching panes, closing the
 terminal or reconnecting cancels the prompt without sending any text.
 
-Use the arrow keys, Home and End to move through the current file list.
-Hold Shift to select a range, or use Ctrl (Cmd on macOS) with Space to toggle
-a file. Ctrl+A or Cmd+A selects the visible rows, up to 1,000. Escape clears
-the selection. Filtering a file out of view also removes it from the selection.
+Use the arrow keys, Page Up, Page Down, Home and End to move through the
+file list. Hold Shift to select a range, or use Ctrl (Cmd on macOS) with
+Space to toggle a file. Ctrl+A or Cmd+A selects every file and folder that
+matches the filter, including rows outside the viewport. You can browse up
+to 20,000 items per directory. Scrolling keeps the selection. Filtering
+an item out removes it from the selection. Escape clears the selection.
 Tab moves from the focused row to its action menu.
 
 Enter a single name in New folder or Rename. Use Edit path to go to another

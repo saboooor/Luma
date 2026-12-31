@@ -931,8 +931,10 @@ The first stable release is complete when:
   refresh / New folder, a filterable entry table (kind icon incl. symlink badge,
   size via formatBytes, defensive unix-seconds date, remote permissions),
   single + ctrl/shift multi-select, row context menu (Rename dialog, Delete with
-  recursive checkbox for dirs, Upload/Download), and long-list capping (first
-  1000 rows + refine hint). Name dialogs and transfer planning share child-name
+  recursive checkbox for dirs, Upload/Download), and windowed file lists up
+  to the backend limit of 20,000 entries. Only visible rows, a small buffer
+  and the keyboard focus target stay mounted. Selection and drag operations
+  use the full filtered listing. Name dialogs and transfer planning share child-name
   checks. Each open dialog owns its pending state. Dismissing it lets the
   operation finish without resetting a later draft. Local navigation keeps
   Windows drive and UNC roots intact, including extended paths returned by Rust.

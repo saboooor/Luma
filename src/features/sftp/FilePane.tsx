@@ -18,6 +18,7 @@ import { parseLumaError } from "../../lib/hosts";
 import { cn } from "../../lib/utils";
 import { ContextMenu, type MenuAction } from "../../components/ContextMenu";
 import { FileRow, type FileControls } from "./FileRow";
+import { fileOffset, useFileWindow } from "./useFileWindow";
 import { FileActionDialog, type FileAction } from "./FileActionDialog";
 import { emptySelection, moveFocus, selectFile, visibleSelection } from "./fileSelection";
 import {
@@ -28,8 +29,6 @@ import {
   type PaneScope,
 } from "./dragState";
 
-/** Cap on rendered rows to keep very large directories cheap. */
-const RENDER_CAP = 1000;
 const EMPTY_LIST: SftpEntry[] = [];
 
 type FilePaneProps = {
@@ -72,7 +71,6 @@ export function FilePane({
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(path);
   const [selection, setSelection] = useState(emptySelection);
-  const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const [dropActive, setDropActive] = useState(false);
 
   const [action, setAction] = useState<FileAction | null>(null);
@@ -100,31 +98,29 @@ export function FilePane({
   const entries = listing.isError ? EMPTY_LIST : listing.data?.entries ?? EMPTY_LIST;
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    const filtered = needle
-      ? entries.filter((e) => e.name.toLowerCase().includes(needle))
-      : entries;
-    return filtered;
+    return needle ? entries.filter((e) => e.name.toLowerCase().includes(needle)) : entries;
   }, [entries, filter]);
-  const capped = useMemo(() => visible.slice(0, RENDER_CAP), [visible]);
-  const overflow = visible.length - capped.length;
-  const paths = useMemo(() => capped.map((entry) => entry.path), [capped]);
+  const paths = useMemo(() => visible.map((entry) => entry.path), [visible]);
   const shown = useMemo(() => new Set(paths), [paths]);
-  const tabStop = focusedPath && shown.has(focusedPath) ? focusedPath : paths[0];
+  const { viewport, grid, measure, indexes, tabStop, setFocusedPath, focusRow } =
+    useFileWindow(paths, directory, filter);
   useEffect(() => {
     setSelection((prev) => visibleSelection(prev, shown));
   }, [shown]);
 
-  // Every action uses the rendered rows, including the first render after a
-  // filter or listing change, before the old selection has been pruned.
+  // Selections span the entire filtered listing, even when only a few rows
+  // are mounted. A newly hidden file must not be included in any action.
   const selected = selection.paths;
-  const selectedEntries = capped.filter((entry) => selected.has(entry.path));
-  const transferableSelected = selectedEntries.filter((e) => e.kind !== "dir");
-  const hasDirSelected = selectedEntries.some((e) => e.kind === "dir");
+  const { selectedEntries, transferableSelected } = useMemo(() => {
+    const selectedEntries = selected.size ? visible.filter((entry) => selected.has(entry.path)) : [];
+    return { selectedEntries, transferableSelected: selectedEntries.filter((e) => e.kind !== "dir") };
+  }, [selected, visible]);
+  const hasDirSelected = transferableSelected.length !== selectedEntries.length;
 
   const clearSelection = useCallback(() => {
     setSelection(emptySelection);
     setFocusedPath(null);
-  }, []);
+  }, [setFocusedPath]);
 
   const controls = useMemo<FileControls>(() => {
     const selectOnly = (entry: SftpEntry) => {
@@ -149,18 +145,23 @@ export function FilePane({
       // The menu button and its portal have their own keyboard handling.
       if (event.target !== event.currentTarget || event.altKey) return;
       const modifier = event.ctrlKey || event.metaKey;
-      const next = moveFocus(event.key, index, paths.length);
+      // ResizeObserver may not have delivered a window resize yet.
+      let pageSize = 1;
+      if (event.key === "PageDown" || event.key === "PageUp") {
+        const height = event.currentTarget.getBoundingClientRect().height;
+        if (height && viewport.current) pageSize = Math.max(1, Math.floor(viewport.current.clientHeight / height));
+      }
+      const next = moveFocus(event.key, index, paths.length, pageSize);
       if (next !== null) {
         event.preventDefault();
-        const target = event.currentTarget.parentElement?.children.item(next);
-        if (target instanceof HTMLElement) target.focus();
+        if (next !== index) focusRow(paths[next]);
         if (!modifier || event.shiftKey) {
           const options = { extend: event.shiftKey, from: index };
           setSelection((prev) => selectFile(visibleSelection(prev, shown), paths, next, options));
         }
       } else if (event.key === "Enter") {
         event.preventDefault();
-        openEntry(capped[index]);
+        openEntry(visible[index]);
       } else if (event.key === " ") {
         event.preventDefault();
         const options = { toggle: modifier, extend: event.shiftKey };
@@ -206,7 +207,10 @@ export function FilePane({
         if (directory) setAction({ kind: "delete", entry, directory });
       },
     };
-  }, [canTransfer, capped, clearSelection, directory, onNavigate, onRequestTransfer, paths, scope, shown, transferLabel]);
+  }, [
+    canTransfer, clearSelection, directory, focusRow, onNavigate, onRequestTransfer,
+    paths, scope, setFocusedPath, shown, transferLabel, viewport, visible,
+  ]);
 
   // Drag & drop between panes -------------------------------------------------
   // The grid reads the current multi-selection only at drag start. Individual
@@ -214,8 +218,9 @@ export function FilePane({
   const onRowDragStart = (event: React.DragEvent<HTMLUListElement>) => {
     const row = event.target instanceof Element ? event.target.closest("li[data-index]") : null;
     if (!(row instanceof HTMLLIElement) || row.parentElement !== event.currentTarget) return;
-    const entry = capped[Number(row.dataset.index)];
+    const entry = visible[Number(row.dataset.index)];
     if (!entry) return;
+    setFocusedPath(entry.path);
     let dragged = selectedEntries;
     if (!selected.has(entry.path)) {
       controls.selectOnly(entry);
@@ -257,7 +262,7 @@ export function FilePane({
     <div
       ref={pane}
       className={cn(
-        "flex min-h-0 min-w-0 flex-1 flex-col rounded-xl border bg-surface",
+        "@container flex min-h-0 min-w-0 flex-1 flex-col rounded-xl border bg-surface",
         dropActive ? "border-accent ring-1 ring-accent" : "border-border",
       )}
       onDragOver={(event) => {
@@ -397,16 +402,16 @@ export function FilePane({
       <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
         <span className="min-w-0 flex-1">Name</span>
         <span className="w-20 text-right">Size</span>
-        <span className="hidden w-32 text-right sm:block">Modified</span>
+        <span className="hidden w-40 text-right @min-[28rem]:block">Modified</span>
         {scope === "remote" && (
-          <span className="hidden w-24 text-right md:block">Perms</span>
+          <span className="hidden w-24 text-right @min-[35rem]:block">Perms</span>
         )}
         <span className="w-6" />
       </div>
 
       {/* Body -------------------------------------------------------------- */}
       <ContextMenu actions={backgroundActions} minWidth="min-w-36">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={viewport} onScroll={measure} className="min-h-0 flex-1 overflow-y-auto">
         {listing.isLoading ? (
           <PaneMessage>Loading…</PaneMessage>
         ) : listing.isError ? (
@@ -421,33 +426,34 @@ export function FilePane({
               Retry
             </button>
           </PaneMessage>
-        ) : capped.length === 0 ? (
+        ) : visible.length === 0 ? (
           <PaneMessage>{filter ? "No matching entries." : "This folder is empty."}</PaneMessage>
         ) : (
           <ul
+            ref={grid}
+            className="relative"
+            style={{ height: fileOffset(visible.length) }}
             role="grid"
             aria-label={`${title} files`}
+            aria-rowcount={visible.length}
             aria-multiselectable="true"
             onDragStart={onRowDragStart}
           >
-            {capped.map((entry, index) => (
-              <FileRow
-                key={entry.path}
-                entry={entry}
-                index={index}
-                scope={scope}
-                isSelected={selected.has(entry.path)}
-                tabIndex={tabStop === entry.path ? 0 : -1}
-                controls={controls}
-              />
-            ))}
+            {indexes.map((index) => {
+              const entry = visible[index];
+              return (
+                <FileRow
+                  key={entry.path}
+                  entry={entry}
+                  index={index}
+                  scope={scope}
+                  isSelected={selected.has(entry.path)}
+                  tabIndex={tabStop === index ? 0 : -1}
+                  controls={controls}
+                />
+              );
+            })}
           </ul>
-        )}
-        {overflow > 0 && (
-          <p className="px-3 py-2 text-center text-[11px] text-muted">
-            Showing first {RENDER_CAP.toLocaleString()} of {visible.length.toLocaleString()} —
-            refine with the filter or path bar.
-          </p>
         )}
       </div>
       </ContextMenu>
@@ -455,6 +461,7 @@ export function FilePane({
       {/* Footer summary ---------------------------------------------------- */}
       <div className="flex items-center justify-between border-t border-border px-3 py-1.5 text-[10px] text-muted">
         <span>
+          {visible.length !== entries.length && `${visible.length.toLocaleString()} of `}
           {entries.length.toLocaleString()} item{entries.length === 1 ? "" : "s"}
         </span>
         {selectedEntries.length > 0 && <span>{selectedEntries.length} selected</span>}

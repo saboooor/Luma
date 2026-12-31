@@ -30,9 +30,10 @@ test("a removed selection cannot come back when an entry is recreated", () => {
   assert.deepEqual([...next.paths], ["b"]);
 });
 
-test("filtering and the render limit only retain shown paths", () => {
+test("filtering keeps only matching paths even in large directories", () => {
   const all = Array.from({ length: 1003 }, (_, i) => "item-" + i);
   const selection = { paths: new Set(all), anchor: "item-1001" };
+  assert.equal(visibleSelection(selection, new Set(all)), selection);
   const first = visibleSelection(selection, new Set(all.slice(0, 1000)));
   assert.equal(first.paths.size, 1000);
   assert.equal(first.anchor, null);
@@ -54,6 +55,8 @@ test("focus movement stays within the current rows and leaves unrelated keys alo
     for (let i = 0; i < n; i++) {
       assert.equal(moveFocus("ArrowUp", i, n), Math.max(0, i - 1));
       assert.equal(moveFocus("ArrowDown", i, n), Math.min(i + 1, n - 1));
+      assert.equal(moveFocus("PageUp", i, n, 16), Math.max(0, i - 16));
+      assert.equal(moveFocus("PageDown", i, n, 16), Math.min(n - 1, i + 16));
       assert.equal(moveFocus("Home", i, n), 0);
       assert.equal(moveFocus("End", i, n), n - 1);
     }

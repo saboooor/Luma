@@ -5,6 +5,7 @@ import { ContextMenu, type MenuAction } from "../../components/ContextMenu";
 import { formatBytes, formatModified, formatPermissions, type SftpEntry } from "../../lib/sftp";
 import { cn } from "../../lib/utils";
 import { endDrag, type PaneScope } from "./dragState";
+import { fileOffset } from "./useFileWindow";
 
 function KindIcon({ kind }: { kind: SftpEntry["kind"] }) {
   if (kind === "dir") return <Folder size={15} className="text-accent" />;
@@ -36,7 +37,7 @@ type FileRowProps = {
   controls: FileControls;
 };
 
-/** Moving focus should not rebuild up to 1,000 pairs of Radix menus. */
+/** Keep existing row menus mounted as the visible window moves. */
 export const FileRow = memo(function FileRow({
   entry, index, scope, isSelected, tabIndex, controls,
 }: FileRowProps) {
@@ -44,6 +45,7 @@ export const FileRow = memo(function FileRow({
     transferLabel, openEntry, selectOnly, setFocusedPath,
     onRowClick, onRowKey, acceptsDrop, onPaneDrop,
   } = controls;
+  const modified = formatModified(entry.modifiedAt);
   const actions: MenuAction[] = [];
   if (entry.kind !== "dir" && transferLabel) {
     actions.push({ label: transferLabel, onSelect: () => controls.transfer(entry) });
@@ -66,12 +68,15 @@ export const FileRow = memo(function FileRow({
       actions={actions}
       minWidth="min-w-36"
       onOpenChange={(open) => {
+        if (open) setFocusedPath(entry.path);
         if (open && !isSelected) selectOnly(entry);
       }}
     >
       <li
         role="row"
         data-index={index}
+        aria-rowindex={index + 1}
+        style={{ top: fileOffset(index), height: fileOffset(1) }}
         aria-selected={isSelected}
         tabIndex={tabIndex}
         onFocus={() => setFocusedPath(entry.path)}
@@ -95,7 +100,7 @@ export const FileRow = memo(function FileRow({
         }}
         onKeyDown={(e) => onRowKey(e, index)}
         className={cn(
-          "flex cursor-default items-center gap-2 px-3 py-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent",
+          "absolute inset-x-0 flex cursor-default items-center gap-2 px-3 text-xs outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent",
           isSelected
             ? "bg-accent/15 text-foreground"
             : "text-foreground/90 hover:bg-raised focus-visible:bg-raised",
@@ -105,16 +110,16 @@ export const FileRow = memo(function FileRow({
           <span className="shrink-0">
             <KindIcon kind={entry.kind} />
           </span>
-          <span className="truncate">{entry.name}</span>
+          <span title={entry.name} className="truncate">{entry.name}</span>
         </span>
         <span role="gridcell" className="w-20 shrink-0 text-right text-muted">
           {entry.kind === "dir" ? "—" : formatBytes(entry.size)}
         </span>
-        <span role="gridcell" className="hidden w-32 shrink-0 text-right text-muted sm:block">
-          {formatModified(entry.modifiedAt)}
+        <span role="gridcell" title={modified} className="hidden w-40 shrink-0 truncate text-right text-muted @min-[28rem]:block">
+          {modified}
         </span>
         {scope === "remote" && (
-          <span role="gridcell" className="hidden w-24 shrink-0 text-right font-mono text-[10px] text-muted md:block">
+          <span role="gridcell" className="hidden w-24 shrink-0 truncate text-right font-mono text-[10px] text-muted @min-[35rem]:block">
             {formatPermissions(entry.permissions)}
           </span>
         )}
@@ -152,6 +157,13 @@ function RowMenu({
         <DropdownMenu.Content
           align="end"
           sideOffset={4}
+          onCloseAutoFocus={(event) => {
+            // A late menu dismissal can steal focus back from a newly opened
+            // dialog or the row that has already regained keyboard focus.
+            if (document.activeElement?.closest('[role="dialog"], [role="row"]')) {
+              event.preventDefault();
+            }
+          }}
           className="z-50 min-w-36 rounded-lg border border-border bg-raised p-1 text-sm shadow-glow"
         >
           {actions.map((action, index) =>

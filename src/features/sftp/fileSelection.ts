@@ -43,11 +43,13 @@ export function selectFile(
   return { paths, anchor: target };
 }
 
-export function moveFocus(key: string, index: number, length: number): number | null {
+export function moveFocus(key: string, index: number, length: number, pageSize = 1): number | null {
   if (length < 1) return null;
   switch (key) {
     case "Home": return 0;
     case "End": return length - 1;
+    case "PageUp": return Math.max(0, index - pageSize);
+    case "PageDown": return Math.min(length - 1, index + pageSize);
     case "ArrowUp": return Math.max(0, index - 1);
     case "ArrowDown": return Math.min(length - 1, index + 1);
     default: return null;
