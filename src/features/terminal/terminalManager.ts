@@ -505,11 +505,13 @@ export const terminalManager = {
     } else {
       host.appendChild(existing);
     }
+    // The pane's focus effect may have already run while xterm was loading.
+    // Input must work even when WebKit defers the next paint.
+    this.focus(sessionId);
     requestAnimationFrame(() => {
       // A later tab switch can detach or move this terminal before the frame.
       if (session.disposed || !host.isConnected || session.term.element?.parentElement !== host) return;
       this.fitSession(sessionId);
-      this.focus(sessionId);
       // Re-appending a terminal element detaches and reconnects its canvases;
       // under the WebGL renderer the drawing buffer is cleared on detach, so an
       // idle session (no new output) would stay blank until it next writes.

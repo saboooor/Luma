@@ -38,6 +38,22 @@ test("a cold Hosts screen skips shell discovery and Enter on Close starts no ter
   assert.equal(await page.getByRole("tab").count(), 0);
 });
 
+test("a cold terminal accepts input before the first animation frame", async (t) => {
+  const page = await app.open(t);
+  await button(page, "New tab").click();
+  const local = page.getByRole("button", { name: /^Local terminal/ });
+  await local.evaluate((button) => {
+    // A WebKit webview can suspend painting while the renderer loads.
+    window.requestAnimationFrame = () => 0;
+    button.click();
+  });
+  const input = page.locator(".xterm-helper-textarea");
+  await input.waitFor({ state: "attached" });
+  assert(await input.evaluate((el) => el === document.activeElement));
+  await page.keyboard.type("ok");
+  await page.waitForFunction(() => fixture.runs[0]?.input === "ok", null, { polling: 20 });
+});
+
 test("delayed shell results do not replace the highlighted command", async (t) => {
   const page = await app.open(t, { deferShells: true });
   const input = await palette(page);
