@@ -15,7 +15,10 @@ import {
 import type { PlannedFile } from "../features/sftp/transferPlan";
 import {
   cancellationDue,
-  queuedTransfer,
+  cancelWaiting,
+  dispatchTransfers,
+  enqueueTransfers,
+  isActive,
   retryBlocked,
   updateTransfer,
   type TransferEvent,
@@ -81,16 +84,30 @@ type SftpState = {
   ) => void;
 
   cancelTransfer: (rowId: number) => void;
+  cancelQueued: (sessionId: string) => void;
   retryTransfer: (rowId: number) => void;
   clearFinished: () => void;
 };
+
+// Many small files can finish in a single frame. Batch by destination and
+// wait for any older listing (including a replacement check) to settle.
+const pendingRefreshes = new Set<string>();
 
 function invalidateTarget(record: TransferRecord) {
   const key =
     record.kind === "up"
       ? ["sftp-list", record.sessionId, record.targetDir]
       : ["local-list", record.targetDir];
-  void queryClient.invalidateQueries({ queryKey: key });
+  const target = JSON.stringify(key);
+  if (pendingRefreshes.has(target)) return;
+  pendingRefreshes.add(target);
+  setTimeout(async () => {
+    const query = { queryKey: key, exact: true };
+    const current = queryClient.getQueryCache().find(query);
+    await current?.promise?.catch(() => undefined);
+    pendingRefreshes.delete(target);
+    void queryClient.invalidateQueries(query, { cancelRefetch: false });
+  }, 150);
 }
 
 export const useSftpStore = create<SftpState>((set, get) => {
@@ -107,7 +124,11 @@ export const useSftpStore = create<SftpState>((set, get) => {
     transfers[index] = after;
     set({ transfers });
 
-    if (after.state !== "running") invalidateTarget(after);
+    if (before.state === "running" && !isActive(after)) {
+      invalidateTarget(after);
+      // Do not recursively invoke the next file if a start fails synchronously.
+      scheduleDispatch();
+    }
     const cancelId = cancellationDue(before, after);
     if (cancelId) {
       void sftpCancel(cancelId).catch((error) => {
@@ -119,15 +140,32 @@ export const useSftpStore = create<SftpState>((set, get) => {
     }
   }
 
-  async function startTransfer(meta: TransferMeta) {
-    const rowId = ++nextRowId;
-    const row = queuedTransfer(rowId, meta, Date.now());
-    set((state) => ({ transfers: [...state.transfers, row] }));
+  let scheduled = false;
+  function scheduleDispatch() {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      const { transfers, ready } = dispatchTransfers(get().transfers, Date.now());
+      if (!ready.length) return;
+      // Claim the slots before an early progress event can arrive.
+      set({ transfers });
+      for (const row of ready) void startTransfer(row);
+    });
+  }
+
+  function enqueue(batch: TransferMeta[]) {
+    if (!batch.length) return;
+    set({ transfers: enqueueTransfers(get().transfers, batch, () => ++nextRowId, Date.now()) });
+    scheduleDispatch();
+  }
+
+  async function startTransfer(row: TransferRecord) {
+    const { rowId, sessionId, localPath, remotePath, replace } = row;
     const onProgress = (progress: TransferProgress) =>
       updateRow(rowId, { type: "progress", progress });
     try {
-      const { sessionId, localPath, remotePath, replace } = meta;
-      const handle = meta.kind === "up"
+      const handle = row.kind === "up"
         ? await sftpUpload(sessionId, localPath, remotePath, replace, onProgress)
         : await sftpDownload(sessionId, remotePath, localPath, replace, onProgress);
       updateRow(rowId, { type: "started", transferId: handle.transferId });
@@ -147,6 +185,7 @@ export const useSftpStore = create<SftpState>((set, get) => {
       delete sessions[sessionId];
       return {
         sessions,
+        transfers: cancelWaiting(state.transfers, sessionId),
         activeSessionId: state.activeSessionId === sessionId
           ? (Object.keys(sessions)[0] ?? null)
           : state.activeSessionId,
@@ -265,40 +304,38 @@ export const useSftpStore = create<SftpState>((set, get) => {
     upload: (sessionId, files, remoteDir) => {
       const session = get().sessions[sessionId];
       if (!session) return;
-      for (const file of files) {
-        if (file.kind === "dir") continue; // directory transfer out of scope for v1
-        void startTransfer({
-          kind: "up",
-          name: file.name,
-          localPath: file.path,
-          remotePath: remoteJoin(remoteDir, file.name),
-          sessionId,
-          hostId: session.hostId,
-          targetDir: remoteDir,
-          replace: file.replace,
-        });
-      }
+      enqueue(files.filter((file) => file.kind !== "dir").map((file) => ({
+        kind: "up",
+        name: file.name,
+        localPath: file.path,
+        remotePath: remoteJoin(remoteDir, file.name),
+        sessionId,
+        hostId: session.hostId,
+        targetDir: remoteDir,
+        replace: file.replace,
+      })));
     },
 
     download: (sessionId, files, localDir, localSeparator) => {
       const session = get().sessions[sessionId];
       if (!session) return;
-      for (const file of files) {
-        if (file.kind === "dir") continue;
-        void startTransfer({
-          kind: "down",
-          name: file.name,
-          localPath: joinPath(localDir, file.name, localSeparator),
-          remotePath: file.path,
-          sessionId,
-          hostId: session.hostId,
-          targetDir: localDir,
-          replace: file.replace,
-        });
-      }
+      enqueue(files.filter((file) => file.kind !== "dir").map((file) => ({
+        kind: "down",
+        name: file.name,
+        localPath: joinPath(localDir, file.name, localSeparator),
+        remotePath: file.path,
+        sessionId,
+        hostId: session.hostId,
+        targetDir: localDir,
+        replace: file.replace,
+      })));
     },
 
     cancelTransfer: (rowId) => updateRow(rowId, { type: "cancel" }),
+
+    cancelQueued: (sessionId) => set((state) => ({
+      transfers: cancelWaiting(state.transfers, sessionId),
+    })),
 
     retryTransfer: (rowId) => {
       const record = get().transfers.find((row) => row.rowId === rowId);
@@ -307,7 +344,7 @@ export const useSftpStore = create<SftpState>((set, get) => {
       set((state) => ({
         transfers: state.transfers.filter((row) => row.rowId !== rowId),
       }));
-      void startTransfer({
+      enqueue([{
         kind: record.kind,
         name: record.name,
         localPath: record.localPath,
@@ -316,29 +353,29 @@ export const useSftpStore = create<SftpState>((set, get) => {
         sessionId: session.sftpSessionId,
         targetDir: record.targetDir,
         replace: record.replace,
-      });
+      }]);
     },
 
     clearFinished: () =>
       set((state) => ({
-        transfers: state.transfers.filter((t) => t.state === "running"),
+        transfers: state.transfers.filter(isActive),
       })),
   };
 });
 
-/** Count of transfers currently running (for the title-bar badge). */
+/** Count both waiting and dispatched copies for the title-bar badge. */
 export function selectActiveTransferCount(state: SftpState): number {
-  return state.transfers.filter((t) => t.state === "running").length;
+  return state.transfers.reduce((count, row) => count + Number(isActive(row)), 0);
 }
 
-/** True when any transfer for the given session is still running. */
-export function selectRunningForSession(
+/** Include waiting copies in disconnect and reconnect warnings. */
+export function selectActiveForSession(
   transfers: TransferRecord[],
   sessionId: string,
 ): number {
-  return transfers.filter(
-    (t) => t.sessionId === sessionId && t.state === "running",
-  ).length;
+  return transfers.reduce(
+    (count, row) => count + Number(row.sessionId === sessionId && isActive(row)), 0,
+  );
 }
 
 /** Convenience selector for the active session record. */

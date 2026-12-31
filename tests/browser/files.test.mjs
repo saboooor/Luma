@@ -8,18 +8,36 @@ after(() => app?.close());
 
 async function openFiles(t, count = 10_020) {
   const page = await app.open(t, {
-    hosts: [{
-      id: "storage", name: "Test Storage", hostname: "example.invalid", port: 22,
-      username: "files", tags: [], favorite: false, groupId: null, authenticationType: "agent",
-    }],
+    hosts: [
+      { id: "storage", name: "Test Storage", hostname: "example.invalid" },
+      { id: "archive", name: "Archive", hostname: "archive.invalid" },
+    ].map((host) => ({
+      ...host, port: 22, username: "files", tags: [], favorite: false, groupId: null, authenticationType: "agent",
+    })),
   });
 
   await page.evaluate((count) => {
     const tauri = window.__TAURI_INTERNALS__;
     const invoke = tauri.invoke;
     fixture.transfers = [];
+    fixture.cancelled = [];
+    fixture.remoteLists = 0;
+    fixture.finish = (index, state = "completed") => {
+      fixture.transfers[index].onProgress.onmessage({
+        transferId: "transfer-" + (index + 1), state,
+        total: 10, transferred: state === "completed" ? 10 : 0, errorMessage: null,
+      });
+    };
     tauri.invoke = async (command, args) => {
-      if (command === "sftp_connect") return { sftpSessionId: "mock", initialPath: "/remote" };
+      if (command === "sftp_connect") return { sftpSessionId: "mock-" + args.hostId, initialPath: "/remote" };
+      if (command === "sftp_disconnect") {
+        fixture.disconnected = true;
+        return;
+      }
+      if (command === "sftp_cancel") {
+        fixture.cancelled.push(args.transferId);
+        return;
+      }
       if (command === "sftp_list" || command === "local_list") {
         const path = args.path ?? "/local";
         const remote = command === "sftp_list";
@@ -30,6 +48,12 @@ async function openFiles(t, count = 10_020) {
             modifiedAt: i % 2 ? 1_700_000_000 : null, permissions: remote ? "rw-r--r--" : null,
           };
         });
+        if (remote) {
+          fixture.remoteLists++;
+          if (fixture.copyVisible) {
+            entries.push({ ...entries[0], name: "copied.log", path: path + "/copied.log" });
+          }
+        }
         return { path, entries };
       }
       if (command === "sftp_upload" || command === "sftp_download") {
@@ -143,4 +167,181 @@ test("dragging an entry after a long scroll includes the offscreen selection", a
     ["/remote/peer-000002.log", "/local/peer-000002.log", null],
     ["/remote/peer-010019.log", "/local/peer-010019.log", null],
   ]);
+});
+
+async function uploadAll(t, count) {
+  const { page, local } = await openFiles(t, count);
+  await row(local, 0).focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.getByRole("button", { name: "Upload (" + count + ")" }).click();
+  await page.waitForFunction(() => fixture.transfers.length > 0);
+  return page;
+}
+
+test("batch transfers wait for completion and cancelling a waiting row stays local", async (t) => {
+  const page = await uploadAll(t, 9);
+  assert.equal(await page.evaluate(() => fixture.transfers.length), 4);
+  await page.getByRole("button", { name: /^Transfers/ }).click();
+  await page.getByRole("button", { name: "Cancel transfer of file-000004.log" }).click();
+  assert.deepEqual(await page.evaluate(() => fixture.cancelled), []);
+  await page.getByRole("button", { name: "Clear finished" }).click();
+  await page.evaluate(() => fixture.finish(1));
+  await page.waitForFunction(() => fixture.transfers.length === 5);
+  assert.equal(await page.evaluate(() => fixture.transfers[4].localPath), "/local/file-000005.log");
+  await page.getByRole("button", { name: "Cancel transfer of file-000000.log" }).click();
+  assert.deepEqual(await page.evaluate(() => fixture.cancelled), ["transfer-1"]);
+  assert.equal(await page.evaluate(() => fixture.transfers.length), 5);
+  await page.evaluate(() => fixture.finish(0, "cancelled"));
+  await page.waitForFunction(() => fixture.transfers.length === 6);
+  assert.equal(await page.evaluate(() => fixture.transfers[5].localPath), "/local/file-000006.log");
+});
+
+test("a disconnect retires waiting transfers before late completion events", async (t) => {
+  const page = await uploadAll(t, 12);
+  assert.equal(await page.evaluate(() => fixture.transfers.length), 4);
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  const dialog = page.getByRole("dialog");
+  assert.match(await dialog.innerText(), /Cancel 12 /);
+  await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await page.waitForFunction(() => fixture.disconnected);
+  await page.evaluate(() => {
+    for (const index of [2, 0, 3, 1]) fixture.finish(index);
+  });
+  await page.getByRole("button", { name: /^Transfers/ }).click();
+  await page.getByRole("button", { name: "Clear finished" }).waitFor();
+  assert.equal(await page.getByText("Cancelled", { exact: true }).count(), 8);
+  assert.equal(await page.evaluate(() => fixture.transfers.length), 4);
+  await page.getByRole("button", { name: "Clear finished" }).click();
+  await page.getByRole("button", { name: /^Transfers/ }).waitFor({ state: "hidden" });
+});
+
+test("large transfer batches have bounded pages and can stop waiting copies", async (t) => {
+  const page = await uploadAll(t, 121);
+  await page.getByRole("button", { name: /^Transfers/ }).click();
+  const drawer = page.getByRole("list", { name: "Transfer queue" });
+  await drawer.waitFor();
+  assert.equal(await drawer.getByRole("listitem").count(), 50);
+  await page.getByRole("button", { name: "Next transfers" }).click();
+  await page.getByRole("button", { name: "Next transfers" }).click();
+  assert.equal(await drawer.getByRole("listitem").count(), 21);
+  await drawer.getByText("file-000120.log").waitFor();
+  await page.getByRole("button", { name: /Cancel queued/ }).click();
+  assert.equal(await drawer.getByText("Cancelled", { exact: true }).count(), 21);
+  await page.getByRole("button", { name: "Clear finished" }).click();
+  assert.equal(await drawer.getByRole("listitem").count(), 4);
+  assert.equal(await page.evaluate(() => fixture.transfers.length), 4);
+  assert.deepEqual(await page.evaluate(() => fixture.cancelled), []);
+});
+
+test("a burst of completions reloads the destination once with the last copy visible", async (t) => {
+  const page = await uploadAll(t, 16);
+  const lists = await page.evaluate(async () => {
+    const before = fixture.remoteLists;
+    for (let i = 0; i < 16; i++) {
+      if (i === 15) fixture.copyVisible = true;
+      fixture.finish(i);
+      await Promise.resolve();
+    }
+    return before;
+  });
+  await page.getByLabel("Filter Test Storage files").fill("copied");
+  await page.getByText("copied.log", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => fixture.remoteLists), lists + 1);
+});
+
+test("a duplicate batch is blocked while both running and waiting paths are reserved", async (t) => {
+  const page = await uploadAll(t, 51);
+  await page.getByRole("button", { name: "Upload (51)" }).click();
+  await page.getByRole("status").filter({ hasText: "51 need attention" }).waitFor();
+  await page.getByRole("button", { name: /^Transfers/ }).click();
+  const filter = page.getByRole("combobox", { name: "Filter transfers" });
+  await filter.selectOption("issues");
+  const drawer = page.getByRole("list", { name: "Transfer queue" });
+  await drawer.getByText("file-000000.log").waitFor();
+  await page.getByRole("button", { name: "Next transfers" }).click();
+  await drawer.getByText("file-000050.log").waitFor();
+  assert.equal(await drawer.getByText(/already queued or running/).count(), 1);
+  await filter.selectOption("active");
+  assert.equal(await drawer.getByText("Running", { exact: true }).count(), 4);
+  assert.equal(await drawer.getByText("Queued", { exact: true }).count(), 46);
+  assert.equal(await page.evaluate(() => fixture.transfers.length), 4);
+});
+
+test("a rejected start releases its slot without resetting the other copies", async (t) => {
+  const { page, local } = await openFiles(t, 6);
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "sftp_upload" && args.localPath.endsWith("000001.log")) {
+        throw new Error("Source no longer available");
+      }
+      return invoke(command, args);
+    };
+  });
+  await row(local, 0).focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.getByRole("button", { name: "Upload (6)" }).click();
+  await page.getByRole("status").filter({ hasText: "1 needs attention" }).waitFor();
+  await page.getByRole("button", { name: /^Transfers/ }).click();
+  assert.deepEqual(await page.evaluate(() => fixture.transfers.map((f) => f.localPath)), [
+    "/local/file-000000.log", "/local/file-000002.log", "/local/file-000003.log", "/local/file-000004.log",
+  ]);
+  await page.getByRole("button", { name: "Retry transfer of file-000001.log" }).click();
+  await page.evaluate(() => fixture.finish(2));
+  await page.waitForFunction(() => fixture.transfers.length === 5);
+  assert.equal(await page.evaluate(() => fixture.transfers.at(-1).localPath), "/local/file-000005.log");
+});
+
+test("cancelling an archive batch leaves the other host's files in order", async (t) => {
+  const page = await uploadAll(t, 7);
+  await page.keyboard.press("ControlOrMeta+Shift+p");
+  const palette = page.getByRole("combobox", { name: "Search commands" });
+  await palette.fill("sftp files transfer archive.invalid");
+  await page.getByRole("option").filter({ hasText: "Archive" }).click();
+  await page.getByRole("grid", { name: "Archive files" }).waitFor();
+  await row(page.getByRole("grid", { name: "Local files" }), 0).focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.getByRole("button", { name: "Upload (7)" }).click();
+  await page.getByRole("button", { name: /10 queued/ }).click();
+  await page.getByRole("button", { name: "Cancel queued for Archive (7)" }).click();
+  await page.getByRole("button", { name: /3 queued/ }).waitFor();
+  await page.evaluate(() => [1, 3, 2, 0].forEach((i) => fixture.finish(i)));
+  await page.waitForFunction(() => fixture.transfers.length === 7);
+  assert.deepEqual(await page.evaluate(() => fixture.transfers.slice(4).map((copy) => [
+    copy.sessionId, copy.localPath,
+  ])), [
+    ["mock-storage", "/local/file-000004.log"],
+    ["mock-storage", "/local/file-000005.log"],
+    ["mock-storage", "/local/file-000006.log"],
+  ]);
+});
+
+test("copies made during a slow folder refresh appear after the old listing arrives", async (t) => {
+  const page = await uploadAll(t, 2);
+  await page.clock.install();
+  const before = await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (command, args) => {
+      const result = await invoke(command, args);
+      if (command !== "sftp_list") return result;
+      tauri.invoke = invoke;
+      return new Promise((resolve) => {
+        fixture.releaseListing = () => resolve(result);
+      });
+    };
+    fixture.finish(0);
+    return fixture.remoteLists;
+  });
+  await page.clock.fastForward(1000);
+  await page.waitForFunction(() => !!fixture.releaseListing);
+  await page.evaluate(() => {
+    fixture.copyVisible = true;
+    fixture.finish(1);
+  });
+  await page.clock.fastForward(1000);
+  assert.equal(await page.evaluate(() => fixture.remoteLists), before + 1);
+  await page.evaluate(() => fixture.releaseListing());
+  await page.getByText("copied.log", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => fixture.remoteLists), before + 2);
 });

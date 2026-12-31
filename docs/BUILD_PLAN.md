@@ -947,7 +947,10 @@ The first stable release is complete when:
   support rollback. A collapsible transfer drawer shows counts of active
   transfers and issues requiring attention. Each row shows
   direction, progress bar (indeterminate when total is null), live speed, state
-  chip, Cancel while running, Retry on failed/cancelled and Clear finished.
+  chip, Cancel while running or queued, Retry on failed/cancelled and Clear
+  finished. The store dispatches four copies at a time, reserves waiting
+  destinations and batches refreshes by folder. The drawer pages through
+  large batches and lets users cancel waiting copies for the active host.
   The queue lives in the store so it
   survives navigating away, and a TitleBar badge links back to SFTP. Disconnect
   asks before cancelling active transfers and gives the workers time to

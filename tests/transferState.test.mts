@@ -3,6 +3,10 @@ import { test } from "node:test";
 import type { TransferState } from "../src/lib/sftp.ts";
 import {
   cancellationDue,
+  cancelWaiting,
+  dispatchTransfers,
+  enqueueTransfers,
+  isActive,
   queuedTransfer,
   retryBlocked,
   updateTransfer,
@@ -21,7 +25,7 @@ const meta = {
   hostId: session.hostId,
   replace: null,
 };
-const start = () => queuedTransfer(1, meta, 0);
+const start = () => dispatchTransfers([queuedTransfer(1, meta, 0)], 0).ready[0];
 const started: TransferEvent = { type: "started", transferId: "f1" };
 const cancel: TransferEvent = { type: "cancel" };
 const rejected: TransferEvent = { type: "rejected", message: "Could not start" };
@@ -120,4 +124,65 @@ test("only failed and cancelled rows can retry on the connected host", () => {
     assert.equal(retryBlocked(approved, session), null);
     assert.ok(retryBlocked(approved, reconnect)?.includes("confirm replacement"));
   }
+});
+
+test("only terminal events release slots and queued time does not lower the transfer rate", () => {
+  let id = 0;
+  const batch = Array.from({ length: 8 }, (_, i) => ({ ...meta, localPath: "destination " + i }));
+  const rows = enqueueTransfers([], batch, () => ++id, 0);
+  const { transfers, ready } = dispatchTransfers(rows, 60_000);
+  assert.equal(rows.every((row) => row.state === "queued"), true);
+  assert.deepEqual(ready.map((row) => row.rowId), [1, 2, 3, 4]);
+  const copy = transfers.slice();
+  copy[0] = updateTransfer(copy[0], progress("running", 10), 60_500);
+  assert.equal(copy[0].rate, 20);
+  copy[1] = updateTransfer(copy[1], started, 60_500);
+  copy[2] = updateTransfer(copy[2], cancel, 60_500);
+  assert.equal(dispatchTransfers(copy, 60_501).transfers, copy);
+  copy[1] = updateTransfer(copy[1], rejected, 60_600);
+  copy[0] = updateTransfer(copy[0], progress("completed", 20), 60_600);
+  copy[4] = updateTransfer(copy[4], cancel, 60_600);
+  const more = dispatchTransfers(copy, 60_700);
+  assert.deepEqual(more.ready.map((row) => row.rowId), [6, 7]);
+  assert.equal(more.transfers.filter(isActive).length, 5);
+  assert.equal(more.transfers[4].transferId, null);
+  assert.equal(cancellationDue(transfers[4], copy[4]), null);
+  assert.equal(updateTransfer(copy[4], started, 60_900), copy[4]);
+});
+
+test("waiting copies reserve the same destination as running copies", () => {
+  let id = 0;
+  const otherHost = { hostId: "beta", sessionId: "s2" };
+  const up = { ...meta, kind: "up" as const };
+  const other = { ...meta, ...otherHost };
+  const approval = { size: 123, modifiedAt: 10 };
+  const rows = enqueueTransfers([], [
+    meta, other, up, { ...up, sessionId: "also-alpha" }, { ...up, ...otherHost, replace: approval },
+  ], () => ++id, 0);
+  assert.deepEqual(rows.map((row) => row.state), ["queued", "failed", "queued", "failed", "queued"]);
+  assert.equal(rows[1].transferId, null);
+  const running = dispatchTransfers(rows, 50).transfers;
+  const extra = enqueueTransfers(running, [meta], () => ++id, 51);
+  assert.equal(extra[5].state, "failed");
+  assert.equal(extra[4].replace, approval);
+  assert.equal(running.length, 5);
+  extra[0] = updateTransfer(extra[0], progress("completed", 22), 60);
+  assert.equal(enqueueTransfers(extra, [meta], () => ++id, 61)[6].state, "queued");
+});
+
+test("discarding waiting files for one session preserves active copies and other sessions", () => {
+  let id = 0;
+  const batch = Array.from({ length: 20_000 }, (_, i) => ({
+    ...meta, localPath: "/dest/" + i, sessionId: i % 2 ? "s1" : "s2",
+  }));
+  const { transfers } = dispatchTransfers(enqueueTransfers([], batch, () => ++id, 1), 2);
+  const remaining = cancelWaiting(transfers, "s1");
+  assert.equal(remaining.filter((row) => row.state === "cancelled").length, 9_998);
+  assert.equal(remaining.filter((row) => row.state === "queued").length, 9_998);
+  assert.equal(remaining.filter(isActive).length, 10_002);
+  assert.equal(remaining[1], transfers[1]);
+  assert.equal(remaining[5].state, "cancelled");
+  assert.equal(remaining[5].cancelRequested, false);
+  assert.equal(remaining[6], transfers[6]);
+  assert.equal(transfers[5].state, "queued");
 });

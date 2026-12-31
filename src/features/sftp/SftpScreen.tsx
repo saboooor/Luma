@@ -10,7 +10,7 @@ import {
 } from "../../hooks/useSftp";
 import {
   selectActiveSession,
-  selectRunningForSession,
+  selectActiveForSession,
   useSftpStore,
 } from "../../stores/sftpStore";
 import {
@@ -113,8 +113,8 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
   const reconnect = useSftpStore((s) => s.reconnect);
   const upload = useSftpStore((s) => s.upload);
   const download = useSftpStore((s) => s.download);
-  const runningForSession = useSftpStore((s) =>
-    selectRunningForSession(s.transfers, sessionId),
+  const activeForSession = useSftpStore((s) =>
+    selectActiveForSession(s.transfers, sessionId),
   );
 
   const [pendingOverwrite, setPendingOverwrite] =
@@ -219,7 +219,7 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
   };
 
   const requestChange = (action: "Disconnect" | "Reconnect") => {
-    if (runningForSession > 0) setPendingAction(action);
+    if (activeForSession > 0) setPendingAction(action);
     else changeConnection(action);
   };
 
@@ -330,9 +330,9 @@ function ConnectedView({ sessionId }: { sessionId: string }) {
         destructive
         confirmLabel={pendingAction ?? "Disconnect"}
         onConfirm={() => pendingAction && changeConnection(pendingAction)}
-        message={runningForSession > 0 ? (
+        message={activeForSession > 0 ? (
           <>
-            Cancel {runningForSession} running transfer{runningForSession === 1 ? "" : "s"} and
+            Cancel {activeForSession} transfer{activeForSession === 1 ? "" : "s"} and
             {pendingAction === "Reconnect" ? " reconnect" : " disconnect"}? A file already being
             put in place may still finish.
           </>

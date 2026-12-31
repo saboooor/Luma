@@ -90,6 +90,12 @@ hosts. Transfers continue when you switch views. A retry must use the original
 saved host. After reconnecting, select any existing files again to confirm
 replacement. The transfer queue remains available even while disconnected.
 
+Luma starts up to four copies at once across all hosts. Each batch follows
+the order of the file list. Open **Transfers** to cancel one copy or remove
+the waiting copies for the selected host before they start. **Clear finished**
+keeps running and queued copies. Large queues show 50 transfers per page.
+Filter by activity or choose **Needs attention** to find problems.
+
 Transfers operate on individual files. Luma checks the destination folder,
 including folders you drop files onto, and asks before replacing an existing
 regular file. Each transfer writes a temporary file alongside the destination.
@@ -104,9 +110,9 @@ transfer queue and the destination folder for a backup or an unfinished
 `.luma-*.part` file before retrying. Replacing a file can change ownership,
 hard links or extended permissions.
 
-During disconnect Luma cancels active copies and lets a replacement already
-in progress finish or roll back. It waits up to 12 seconds for transfer cleanup
-on disconnect and 2 seconds when quitting. A stalled server can still require
+Disconnecting cancels queued and running copies for that session. A replacement
+already in progress can finish or roll back. Luma waits up to 12 seconds for
+cleanup on disconnect and 2 seconds when quitting. A stalled server can still require
 manual recovery. Until a transfer finishes, a second transfer to the same
 local path or remote path on that saved host is blocked.
 
