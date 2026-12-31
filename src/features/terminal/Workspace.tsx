@@ -36,7 +36,12 @@ export function Workspace() {
 
   return (
     <div className="relative h-full min-w-0">
-      <div className={newTabOpen ? "hidden" : "h-full"}>
+      <div
+        id="terminal-workspace"
+        role={activeTab ? "tabpanel" : undefined}
+        aria-labelledby={activeTab ? `terminal-tab-${activeTab.id}` : undefined}
+        className={newTabOpen ? "hidden" : "h-full"}
+      >
       {activeTab ? (
         <>
           {search && search.sessionId === activeSessionId && (

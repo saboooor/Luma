@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   Cable,
@@ -14,6 +15,7 @@ import { useSessionStore } from "../../stores/sessionStore";
 import { useUiStore } from "../../stores/uiStore";
 import { useProfiles, useShells } from "../../hooks/useShells";
 import { findLeaf } from "./paneTree";
+import { nextTabIndex, revealTab, watchTabStrip, wheelDistance } from "./tabStrip";
 import { cn } from "../../lib/utils";
 import { DistroIcon } from "../../components/DistroIcon";
 import { ContextMenu, type MenuAction } from "../../components/ContextMenu";
@@ -99,6 +101,15 @@ export function TabBar() {
   // bar so the user can click one to return).
   const terminalActive = useUiStore((s) => s.mainView === "terminal");
 
+  const strip = useRef<HTMLDivElement>(null);
+  const [focusedTab, setFocusedTab] = useState<string | null>(null);
+  // Removing the focused button does not reliably fire blur.
+  const tabStop = focusedTab && tabs.some((tab) => tab.id === focusedTab) ? focusedTab : activeTabId;
+
+  useLayoutEffect(() => {
+    if (strip.current) return watchTabStrip(strip.current);
+  }, [activeTabId, terminalActive, tabs.length]);
+
   const activeSessionOf = (tab: WorkspaceTab): TerminalSession | undefined => {
     const leaf = findLeaf(tab.root, tab.activePaneId);
     return leaf ? sessions.find((s) => s.id === leaf.sessionId) : undefined;
@@ -111,11 +122,16 @@ export function TabBar() {
     >
       <div
         data-tauri-drag-region
+        ref={strip}
         role="tablist"
+        onWheel={(event) => {
+          const row = event.currentTarget;
+          if (row.scrollWidth > row.clientWidth) row.scrollLeft += wheelDistance(event, row.clientWidth);
+        }}
         aria-label="Terminal tabs"
         className="flex min-w-0 flex-1 items-stretch gap-1 overflow-x-auto"
       >
-        {tabs.map((tab) => {
+        {tabs.map((tab, index) => {
           const session = activeSessionOf(tab);
           const active = tab.id === activeTabId && terminalActive;
           const title = session?.title ?? "Terminal";
@@ -153,8 +169,31 @@ export function TabBar() {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                aria-current={active ? "page" : undefined}
-                onClick={() => setActiveTab(tab.id)}
+                id={`terminal-tab-${tab.id}`}
+                aria-controls="terminal-workspace"
+                tabIndex={tabStop === tab.id ? 0 : -1}
+                title={title}
+                onFocus={(event) => {
+                  setFocusedTab(tab.id);
+                  // Moving a clipped tab between pointer-down and click can
+                  // send the click to a different element.
+                  if (strip.current && event.currentTarget.matches(":focus-visible")) {
+                    revealTab(strip.current, event.currentTarget);
+                  }
+                }}
+                onBlur={() => setFocusedTab(null)}
+                onKeyDown={(event) => {
+                  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+                  const next = nextTabIndex(event.key, index, tabs.length);
+                  if (next === undefined) return;
+                  event.preventDefault();
+                  const buttons = strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                  buttons?.[next]?.focus({ preventScroll: true });
+                }}
+                onClick={(event) => {
+                  if (strip.current) revealTab(strip.current, event.currentTarget);
+                  setActiveTab(tab.id);
+                }}
                 className="flex min-w-0 flex-1 items-center gap-1.5 truncate py-1.5 text-left"
               >
                 <TabIcon session={session} />
@@ -163,6 +202,7 @@ export function TabBar() {
               <button
                 type="button"
                 aria-label={`Close ${title}`}
+                tabIndex={active ? 0 : -1}
                 onClick={() => closeTab(tab.id)}
                 className={cn(
                   "shrink-0 rounded p-0.5 hover:bg-raised hover:text-danger",

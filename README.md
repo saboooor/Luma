@@ -21,6 +21,9 @@ Luma account or paid cloud service.
 - Tabs and horizontal or vertical split panes. Focus a divider to resize with
   the arrow keys, hold Shift for larger steps, or press Home or End to move
   to either limit.
+- Use Ctrl+Tab and Ctrl+Shift+Tab to switch terminals. When the tab strip
+  has focus, use Left, Right, Home or End to browse and Enter or Space to
+  switch. The mouse wheel scrolls the strip without switching terminals.
 - Press Ctrl+Shift+F (Cmd+Shift+F on macOS) to search the active terminal.
   Use **Match case** or **Whole words** to narrow the results. Enter moves
   forward, Shift+Enter moves back, and Escape returns to the terminal.
