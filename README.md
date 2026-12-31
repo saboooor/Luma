@@ -51,6 +51,15 @@ Luma account or paid cloud service.
 - Import from OpenSSH config and Termius vault exports
 - Parsed connection errors with reconnect support
 
+Search by name, hostname, username or tag in **Hosts**, **New tab** and
+**SFTP**. Focus a card and use the arrow keys, Page Up, Page Down, Home or End
+to move through the list. Press Tab for the card's other actions.
+
+In **Hosts**, hold Ctrl (Cmd on macOS) while clicking to select several
+hosts. Drag the selection onto a folder to move it. Escape, a new search or
+a change of folder clears the selection. A folder includes its subfolders
+in the host count. A workspace template opens only direct members.
+
 ### SFTP and productivity
 
 - Dual-pane local/remote SFTP browser with a switcher for open hosts
@@ -58,7 +67,9 @@ Luma account or paid cloud service.
 - Multi-file upload and download with progress, cancellation, and retry
 - Saved snippets with a parameterized snippet runner
 - Local and remote port forwarding
-- Searchable command palette
+- Press Ctrl+Shift+P (Cmd+Shift+P on macOS) to search the command palette.
+  Use the arrow keys, Page Up, Page Down, Home or End to select an action.
+  Enter runs the selected command. Escape closes the palette.
 
 Choose a connected terminal before using **Insert** or **Run**. A snippet
 assigned to a host is available only in an SSH session for that host.

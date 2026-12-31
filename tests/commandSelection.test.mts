@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { commandIndex, moveCommand } from "../src/features/palette/commandSelection.ts";
+import { commandIndex, commandOffsets, commandRange, moveCommand } from "../src/features/palette/commandSelection.ts";
 
 const commands = (...ids: string[]) => ids.map((id) => ({ id }));
 
@@ -35,4 +35,34 @@ test("navigating an empty result does not prevent selection of late matches", ()
   assert.equal(moveCommand("End", 1, 3), 2);
   assert.equal(moveCommand("ArrowDown", 2, 3), 2);
   assert.equal(moveCommand("ArrowUp", 0, 3), 0);
+});
+
+test("sections take up space only at group boundaries", () => {
+  const offsets = commandOffsets(["A", "B", "B", "B", "A"].map((group) => ({ group })));
+  assert.deepEqual(offsets, [0, 4, 8, 10.25, 12.5, 16.5]);
+  assert.deepEqual(commandRange(commandOffsets([]), 0, 12), { first: 0, end: 0, page: 4 });
+});
+
+test("windowed command ranges cover every visible option at any scroll position", () => {
+  const commands = Array.from({ length: 5_003 }, (_, i) => ({ group: "group" + Math.floor(i / 47) }));
+  const offsets = commandOffsets(commands);
+  const height = 23.5;
+  for (let top = -5; top < offsets.at(-1)! + 10; top += 3.75) {
+    const { first, end, page } = commandRange(offsets, top, height);
+    assert(first >= 0 && first < end && end <= commands.length);
+    assert(first === 0 || offsets[first] <= top);
+    assert(end === commands.length || offsets[end] >= top + height);
+    assert(end - first <= 24);
+    assert.equal(page, 9);
+  }
+});
+
+test("paging selects an available command and stops at the ends", () => {
+  assert.equal(moveCommand("PageUp", 2, 40, 8), 0);
+  assert.equal(moveCommand("PageDown", 34, 40, 8), 39);
+  assert.equal(moveCommand("PageUp", 25, 40, 8), 17);
+  assert.equal(moveCommand("PageDown", 17, 40, 8), 25);
+  assert.equal(moveCommand("PageUp", -1, 40, 8), 39);
+  assert.equal(moveCommand("PageDown", -1, 40, 8), 0);
+  assert.equal(moveCommand("PageDown", -1, 0, 8), undefined);
 });

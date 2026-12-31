@@ -281,3 +281,52 @@ test("the launcher lists large template collections and counts only direct conne
   await page.getByRole("button", { name: "Team 1000 2 connections", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: /connections?$/ }).count(), 1);
 });
+
+test("a large palette keeps selection attached to the right host and operation", async (t) => {
+  const hosts = savedHosts(2_500);
+  hosts[100].hostname = "server".repeat(35) + ".invalid";
+  const page = await app.open(t, { hosts });
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (cmd, args) => {
+      if (cmd !== "sftp_connect") return invoke(cmd, args);
+      fixture.attempted = args.hostId;
+      throw { category: "timeout", message: "Timed out" };
+    };
+  });
+  await page.keyboard.press("ControlOrMeta+Shift+p");
+  const input = page.getByRole("combobox", { name: "Search commands" });
+  const list = page.getByRole("listbox", { name: "Commands" });
+  const options = list.getByRole("option");
+  await options.first().waitFor();
+  assert.ok(await options.count() < 70);
+  const current = list.locator('[aria-selected="true"]');
+  await input.press("End");
+  await current.getByText("Check for updates").waitFor();
+  assert.equal(await current.getAttribute("id"), await input.getAttribute("aria-activedescendant"));
+  await input.fill("sftp files transfer");
+  await list.locator('[aria-setsize="2500"]').first().waitFor();
+  await input.press("End");
+  assert.match(await current.innerText(), /Storage 02499/);
+  await input.press("PageUp");
+  assert.doesNotMatch(await current.innerText(), /Storage 02499/);
+  await input.press("Home");
+  await current.getByText("Storage 00000").waitFor();
+  await list.evaluate((el) => { el.scrollTop = el.scrollHeight * 0.6; });
+  await list.getByText("Storage 01500", { exact: true }).waitFor();
+  assert.equal(await current.getAttribute("id"), await input.getAttribute("aria-activedescendant"));
+  assert.ok(await options.count() < 70);
+  await input.fill("server".repeat(10));
+  await list.getByText("Storage 00100", { exact: true }).first().waitFor();
+  assert(await list.evaluate((el) => el.scrollWidth === el.clientWidth));
+  assert(await list.getByText("Storage 00100", { exact: true }).first().evaluate((el) => el.clientWidth > 50));
+  await input.fill("label-2499");
+  assert.equal(await options.count(), 2);
+  assert.match(await current.getAttribute("aria-label"), /Connect to host/);
+  await input.press("ArrowDown");
+  assert.match(await current.getAttribute("aria-label"), /Open SFTP/);
+  await input.press("Enter");
+  await page.waitForFunction(() => fixture.attempted);
+  assert.equal(await page.evaluate(() => fixture.attempted), hosts.at(-1).id);
+});

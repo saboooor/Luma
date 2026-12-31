@@ -27,6 +27,7 @@ import { useHosts } from "../../hooks/useHosts";
 import { useSnippets } from "../../hooks/useSnippets";
 import { useUpdaterStore } from "../../stores/updaterStore";
 import { cn } from "../../lib/utils";
+import { useCommandWindow } from "./useCommandWindow";
 import { commandIndex, moveCommand } from "./commandSelection";
 
 type Command = {
@@ -84,6 +85,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
 
   const active = commandIndex(filtered, selectedId);
   const activeId = filtered[active]?.id;
+  const { offsets, height, indexes, page } = useCommandWindow(listRef, filtered, active);
   useLayoutEffect(() => {
     if (!activeId) return;
     // Pin even the first result when it arrives after an empty search.
@@ -91,7 +93,8 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
     const el = listRef.current?.querySelector<HTMLElement>(
       `[data-index="${active}"]`,
     );
-    el?.scrollIntoView({ block: "nearest" });
+    if (active === 0 && listRef.current) listRef.current.scrollTop = 0;
+    else el?.scrollIntoView({ block: "nearest" });
   }, [active, activeId, selectedId]);
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -102,13 +105,11 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
       filtered[active]?.run();
       return;
     }
-    const next = moveCommand(event.key, active, filtered.length);
+    const next = moveCommand(event.key, active, filtered.length, page);
     if (next === undefined) return;
     event.preventDefault();
     setSelectedId(filtered[next].id);
   };
-
-  let lastGroup = "";
 
   return (
     <div>
@@ -160,41 +161,47 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
             No matching commands.
           </p>
         ) : (
-          filtered.map((command, index) => {
-            const showGroup = command.group !== lastGroup;
-            lastGroup = command.group;
-            return (
-              <div key={command.id}>
-                {showGroup && (
-                  <p className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted">
-                    {command.group}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  role="option"
-                  id={`command-option-${index}`}
-                  aria-selected={index === active}
-                  data-index={index}
-                  tabIndex={-1}
-                  onMouseMove={() => setSelectedId(command.id)}
-                  onClick={() => command.run()}
-                  className={cn(
-                    "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm",
-                    index === active
-                      ? "bg-raised text-accent"
-                      : "text-foreground hover:bg-raised/60",
+          <div className="relative" style={{ height: height + "rem" }}>
+            {indexes.map((index) => {
+              const command = filtered[index];
+              const heading = command.group !== filtered[index - 1]?.group;
+              const label = [command.group, command.label, command.hint].filter(Boolean).join(", ");
+              return (
+                <div key={command.id} className="absolute inset-x-0" style={{ top: offsets[index] + "rem" }}>
+                  {heading && (
+                    <p aria-hidden="true" className="flex h-7 items-center px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                      {command.group}
+                    </p>
                   )}
-                >
-                  <span className="shrink-0 text-muted">{command.icon}</span>
-                  <span className="min-w-0 flex-1 truncate">{command.label}</span>
-                  {command.hint && (
-                    <span className="shrink-0 text-xs text-muted">{command.hint}</span>
-                  )}
-                </button>
-              </div>
-            );
-          })
+                  <button
+                    type="button"
+                    role="option"
+                    id={`command-option-${index}`}
+                    aria-label={label}
+                    aria-setsize={filtered.length}
+                    aria-posinset={index + 1}
+                    aria-selected={index === active}
+                    data-index={index}
+                    tabIndex={-1}
+                    onMouseMove={() => setSelectedId(command.id)}
+                    onClick={command.run}
+                    className={cn(
+                      "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm",
+                      index === active ? "bg-raised text-accent" : "text-foreground hover:bg-raised/60",
+                    )}
+                  >
+                    <span className="shrink-0 text-muted">{command.icon}</span>
+                    <span className="min-w-0 flex-1 truncate" title={command.label}>{command.label}</span>
+                    {command.hint && (
+                      <span className="max-w-[45%] truncate text-xs text-muted" title={command.hint}>
+                        {command.hint}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     </div>
