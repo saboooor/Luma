@@ -1,9 +1,7 @@
-import { Terminal, type ITheme } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "@xterm/addon-search";
-import { WebLinksAddon } from "@xterm/addon-web-links";
+import type { Terminal, ITheme } from "@xterm/xterm";
+import type { FitAddon } from "@xterm/addon-fit";
+import type { SearchAddon } from "@xterm/addon-search";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import "@xterm/xterm/css/xterm.css";
 
 import {
   killPty,
@@ -122,6 +120,7 @@ const FONT_FAMILY =
   '"Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace';
 
 type SessionCallbacks = {
+  isOpen: () => boolean;
   shouldFocus: () => boolean;
   onTitle: (title: string) => void;
   onExit: (exit: SessionExit) => void;
@@ -420,6 +419,14 @@ export const terminalManager = {
     descriptor: SpawnDescriptor,
     callbacks: SessionCallbacks,
   ): Promise<ManagedSpawnResult | null> {
+    const runtime = await import("./terminalRuntime").catch(() => {
+      throw new Error("Luma couldn’t load the terminal renderer. Try opening the session again.");
+    });
+    // The user can switch tabs or close a restored pane before the first
+    // renderer loads. Only the closed pane must skip its backend launch.
+    if (!callbacks.isOpen()) return null;
+    const { Terminal, FitAddon, SearchAddon, WebLinksAddon } = runtime;
+
     // Resolve the configured default shell for local sessions launched without
     // an explicit ref (the + button / Ctrl+Shift+T).
     const resolved: SpawnDescriptor =

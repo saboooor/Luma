@@ -1,7 +1,7 @@
 import { useEffect } from "react";
+import { DeferredScreen } from "./DeferredScreen";
 import { Sidebar } from "../components/Sidebar";
 import { Workspace } from "../features/terminal/Workspace";
-import { SettingsScreen } from "../features/settings/SettingsScreen";
 import { terminalManager } from "../features/terminal/terminalManager";
 import { useUiStore } from "../stores/uiStore";
 import { useSessionStore } from "../stores/sessionStore";
@@ -14,15 +14,12 @@ import { parseSnapshot } from "../features/terminal/sessionSnapshot";
 import { startSnapshotPersistence } from "../features/terminal/snapshotPersistence";
 import { SETTING_KEYS } from "../types";
 import { TitleBar } from "../components/TitleBar";
-import { KeychainScreen } from "../features/keychain/KeychainScreen";
 import { HostsScreen } from "../features/hosts/HostsScreen";
 import { SectionScreen } from "../features/workspace/SectionScreen";
-import { SnippetsScreen } from "../features/snippets/SnippetsScreen";
 import { SnippetRunner } from "../features/snippets/SnippetRunner";
 import { CommandPalette } from "../features/palette/CommandPalette";
 import { SerialConnectDialog } from "../features/terminal/SerialConnectDialog";
 import { SyncDialogs } from "../features/sync/SyncDialogs";
-import { SftpScreen } from "../features/sftp/SftpScreen";
 import { UpdateBanner } from "../features/updater/UpdateBanner";
 import { useUpdaterStore } from "../stores/updaterStore";
 import { hasPlatformModifier } from "../lib/platform";
@@ -190,10 +187,9 @@ export function Layout() {
           </div>
           {mainView === "hosts" && <HostsScreen />}
           {mainView === "logs" && <SectionScreen section="logs" />}
-          {mainView === "sftp" && <SftpScreen />}
-          {mainView === "snippets" && <SnippetsScreen />}
-          {mainView === "settings" && <SettingsScreen />}
-          {mainView === "keychain" && <KeychainScreen />}
+          {mainView !== "terminal" && mainView !== "hosts" && mainView !== "logs" && (
+            <DeferredScreen key={mainView} view={mainView} />
+          )}
         </div>
         </main>
       </div>

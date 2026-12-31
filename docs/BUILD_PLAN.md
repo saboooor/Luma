@@ -993,6 +993,11 @@ The first stable release is complete when:
 * v0.3 items — **complete** (not yet committed) — SFTP, encrypted private-key
   sync, conflict resolution, and competing-terminal host import from Tabby and
   Electerm.
+* Frontend startup — The terminal renderer and add-ons load with the first
+  pane. A launch checks that the pane still exists before spawning its backend.
+  SFTP, Settings, Keychain and Snippets load on first use. The shared session
+  and transfer stores stay available while screens load. The startup test
+  inspects the production dependency graph to catch eager imports.
 * CI workflow YAML and the release/signing pipeline were validated by inspection
   and local build only; GitHub Actions were not executed in this environment.
   Real signing requires the documented repository secrets and variables.

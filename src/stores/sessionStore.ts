@@ -275,6 +275,7 @@ type SetFn = (
 /** Register manager callbacks that write session metadata back into the store. */
 function makeCallbacks(set: SetFn, id: string) {
   return {
+    isOpen: () => sessionStillOpen(useSessionStore.getState, id),
     shouldFocus: () => {
       const ui = useUiStore.getState();
       return (
@@ -560,6 +561,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         hostKeyKnown: undefined,
       }),
     }));
+    // An initial renderer load can fail before there is a managed terminal.
+    // Relaunch from the saved descriptor instead of waiting on a missing PTY.
+    if (target.type !== "ssh" && target.restore && !terminalManager.hasSession(id)) {
+      const { descriptor, title } = sessionFromRestore(id, target.restore);
+      return launch(set, get, id, descriptor, title);
+    }
     // Reconnecting an SSH host re-runs the host-key preflight: a host trusted on
     // first connect resolves instantly to "known", but one that was never
     // trusted (or whose key rotated) still prompts or blocks rather than
