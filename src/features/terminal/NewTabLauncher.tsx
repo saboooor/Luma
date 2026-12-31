@@ -29,15 +29,28 @@ export function NewTabLauncher({ active }: { active: boolean }) {
     () => !needle && recent.length ? recent : searchHosts(hosts, needle),
     [hosts, recent, needle],
   );
-  const matchingGroups = groups.filter((group) =>
-    group.name.toLowerCase().includes(needle),
+  const matchingGroups = useMemo(
+    () => needle ? groups.filter((group) => group.name.toLowerCase().includes(needle)) : groups,
+    [groups, needle],
   );
+  // Templates connect direct members only. The folder browser also shows
+  // descendants, so its totals would overstate what the launcher opens.
+  const directHosts = useMemo(() => {
+    const members = new Map<string, typeof hosts>();
+    for (const host of hosts) {
+      if (!host.groupId) continue;
+      const group = members.get(host.groupId);
+      if (group) group.push(host);
+      else members.set(host.groupId, [host]);
+    }
+    return members;
+  }, [hosts]);
 
   const connect = (host: (typeof hosts)[number]) =>
     void openSshSession(host.id, host.name, host.hostname);
   const openGroup = (groupId: string) => {
-    const groupHosts = hosts.filter((host) => host.groupId === groupId);
-    if (groupHosts.length) {
+    const groupHosts = directHosts.get(groupId);
+    if (groupHosts?.length) {
       closeNewTab();
       for (const host of groupHosts) void openSshSession(host.id, host.name, host.hostname);
     }
@@ -105,12 +118,24 @@ export function NewTabLauncher({ active }: { active: boolean }) {
         {matchingGroups.length > 0 && (
           <section className="mt-7 rounded-2xl border border-border bg-surface p-3">
             <h2 className="flex items-center gap-2 px-2 pb-2 text-xs font-semibold uppercase tracking-wider text-muted"><FolderKanban size={14} /> Workspace templates</h2>
-            <div className="space-y-1">
-              {matchingGroups.map((group) => {
-                const count = hosts.filter((host) => host.groupId === group.id).length;
-                return <button key={group.id} type="button" disabled={!count} onClick={() => openGroup(group.id)} className="flex w-full items-center rounded-xl px-3 py-2.5 text-left text-sm hover:bg-raised disabled:opacity-45"><span className="font-medium">{group.name}</span><span className="ml-auto text-xs text-muted">{count} connection{count === 1 ? "" : "s"}</span></button>;
-              })}
-            </div>
+            <HostGrid viewport={viewport} items={matchingGroups} label="Workspace templates" className="gap-1">
+              {(group) => {
+                const count = directHosts.get(group.id)?.length ?? 0;
+                return (
+                  <button
+                    type="button"
+                    aria-disabled={!count}
+                    onClick={() => openGroup(group.id)}
+                    className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm hover:bg-raised aria-disabled:cursor-default aria-disabled:opacity-45"
+                  >
+                    <span className="truncate font-medium" title={group.name}>{group.name}</span>
+                    <span className="ml-auto shrink-0 text-xs text-muted">
+                      {count} connection{count === 1 ? "" : "s"}
+                    </span>
+                  </button>
+                );
+              }}
+            </HostGrid>
           </section>
         )}
 

@@ -255,3 +255,29 @@ test("large folders show nested counts and cannot be moved into their own descen
   await connect(page, hosts[2]).waitFor();
   assert.equal(await page.locator("[draggable=true][aria-selected]").count(), 2);
 });
+
+test("the launcher lists large template collections and counts only direct connections", async (t) => {
+  const groups = Array.from({ length: 1_001 }, (_, i) => ({
+    id: "group-" + i, name: "Team " + i, parentId: i === 1 ? "group-0" : null, sortOrder: i,
+  }));
+  const hosts = savedHosts(1_200);
+  hosts[0].groupId = "group-0";
+  hosts[1].groupId = "group-1";
+  hosts[2].groupId = "group-1000";
+  hosts[3].groupId = "group-1000";
+  const page = await app.open(t, { groups, hosts });
+  await page.getByRole("button", { name: "New tab", exact: true }).click();
+  const first = page.getByRole("button", { name: "Team 0 1 connection", exact: true });
+  await first.waitFor();
+  assert.ok(await page.getByRole("button", { name: /connections?$/ }).count() < 70);
+  await first.focus();
+  await page.keyboard.press("End");
+  assert.match(await focused(page), /Team 1000\s*2 connections/);
+  await page.keyboard.press("ArrowUp");
+  assert.match(await focused(page), /Team 999\s*0 connections/);
+  await page.keyboard.press("Enter");
+  assert.equal(await page.getByRole("tab").count(), 0);
+  await page.getByLabel("Search hosts and workspace templates").fill("Team 1000");
+  await page.getByRole("button", { name: "Team 1000 2 connections", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /connections?$/ }).count(), 1);
+});
