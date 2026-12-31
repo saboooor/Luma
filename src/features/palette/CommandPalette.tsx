@@ -212,7 +212,7 @@ function useCommands(onClose: () => void): Command[] {
   const activeTabId = useSessionStore((s) => s.activeTabId);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
 
-  const setTerminalSearchOpen = useUiStore((s) => s.setTerminalSearchOpen);
+  const openTerminalSearch = useUiStore((s) => s.openTerminalSearch);
   const openSerialConnect = useUiStore((s) => s.openSerialConnect);
   const openSettings = useUiStore((s) => s.openSettings);
   const openKeychain = useUiStore((s) => s.openKeychain);
@@ -317,7 +317,7 @@ function useCommands(onClose: () => void): Command[] {
           label: "Search terminal",
           hint: "Ctrl+Shift+F",
           icon: <Search size={15} />,
-          run: wrap(() => setTerminalSearchOpen(true)),
+          run: wrap(() => openTerminalSearch(activeSessionId)),
         });
       }
     }
@@ -432,7 +432,7 @@ function useCommands(onClose: () => void): Command[] {
     closeActivePane,
     closeTab,
     moveActivePaneToNext,
-    setTerminalSearchOpen,
+    openTerminalSearch,
     openSerialConnect,
     openSettings,
     openKeychain,

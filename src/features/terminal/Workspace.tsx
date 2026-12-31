@@ -12,7 +12,7 @@ export function Workspace() {
   const tabs = useSessionStore((s) => s.tabs);
   const activeTabId = useSessionStore((s) => s.activeTabId);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const searchOpen = useUiStore((s) => s.terminalSearchOpen);
+  const search = useUiStore((s) => s.terminalSearch);
   const newTabOpen = useUiStore((s) => s.newTabOpen);
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
@@ -21,6 +21,12 @@ export function Workspace() {
   // Dismissing the launcher or closing a sibling can reveal a pane that
   // stayed mounted. In those cases no new terminal attachment requests focus.
   useEffect(() => {
+    // Splitting a pane, opening a session, and closing a tab can all move
+    // focus without going through the tab switcher.
+    const ui = useUiStore.getState();
+    if (ui.terminalSearch && ui.terminalSearch.sessionId !== activeSessionId) {
+      ui.closeTerminalSearch();
+    }
     if (visible && activeSessionId) terminalManager.focus(activeSessionId);
   }, [visible, activeSessionId]);
 
@@ -29,7 +35,9 @@ export function Workspace() {
       <div className={newTabOpen ? "hidden" : "h-full"}>
       {activeTab ? (
         <>
-          {searchOpen && activeSessionId && <SearchBar sessionId={activeSessionId} />}
+          {search && search.sessionId === activeSessionId && (
+            <SearchBar key={search.sessionId} request={search} />
+          )}
           {/* Keying by tab id detaches the previous tab's terminals and attaches
               this tab's on switch, exactly matching the single-terminal flow. */}
           <PaneTreeView key={activeTab.id} tab={activeTab} sessions={sessions} />

@@ -32,7 +32,7 @@ export function PaneView({
   const closeSession = useSessionStore((s) => s.closeSession);
   const splitActivePane = useSessionStore((s) => s.splitActivePane);
   const closeActivePane = useSessionStore((s) => s.closeActivePane);
-  const setTerminalSearchOpen = useUiStore((s) => s.setTerminalSearchOpen);
+  const openTerminalSearch = useUiStore((s) => s.openTerminalSearch);
   const [hasSelection, setHasSelection] = useState(false);
 
   useEffect(() => {
@@ -153,7 +153,7 @@ export function PaneView({
       hint: "Ctrl+Shift+F",
       onSelect: () => {
         onFocus();
-        setTerminalSearchOpen(true);
+        openTerminalSearch(session.id);
       },
     },
   ];

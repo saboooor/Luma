@@ -24,8 +24,10 @@ type UiState = {
   /** Show the full-screen settings view. */
   openSettings: () => void;
   openKeychain: () => void;
-  terminalSearchOpen: boolean;
-  setTerminalSearchOpen: (open: boolean) => void;
+  /** A fresh request refocuses the input. The actual query stays in SearchBar. */
+  terminalSearch: { sessionId: string } | null;
+  openTerminalSearch: (sessionId: string) => void;
+  closeTerminalSearch: () => void;
   newTabOpen: boolean;
   openNewTab: () => void;
   closeNewTab: () => void;
@@ -45,15 +47,17 @@ export const useUiStore = create<UiState>((set) => ({
   mainView: "hosts",
   navOpen: false,
   toggleNav: () => set((state) => ({ navOpen: !state.navOpen })),
-  selectSection: (section) => set({ mainView: section }),
-  openSection: (section) => set({ mainView: section }),
+  selectSection: (section) => set({ mainView: section, terminalSearch: null }),
+  openSection: (section) => set({ mainView: section, terminalSearch: null }),
   showTerminal: () => set({ mainView: "terminal" }),
-  openSettings: () => set({ mainView: "settings" }),
-  openKeychain: () => set({ mainView: "keychain" }),
-  terminalSearchOpen: false,
-  setTerminalSearchOpen: (open) => set({ terminalSearchOpen: open }),
+  openSettings: () => set({ mainView: "settings", terminalSearch: null }),
+  openKeychain: () => set({ mainView: "keychain", terminalSearch: null }),
+  terminalSearch: null,
+  openTerminalSearch: (sessionId) =>
+    set({ mainView: "terminal", newTabOpen: false, terminalSearch: { sessionId } }),
+  closeTerminalSearch: () => set({ terminalSearch: null }),
   newTabOpen: false,
-  openNewTab: () => set({ mainView: "terminal", newTabOpen: true }),
+  openNewTab: () => set({ mainView: "terminal", newTabOpen: true, terminalSearch: null }),
   closeNewTab: () => set({ newTabOpen: false }),
   serialConnectOpen: false,
   openSerialConnect: () => set({ serialConnectOpen: true }),

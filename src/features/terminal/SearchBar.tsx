@@ -3,18 +3,21 @@ import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { terminalManager } from "./terminalManager";
 import { useUiStore } from "../../stores/uiStore";
 
-export function SearchBar({ sessionId }: { sessionId: string }) {
+export function SearchBar({ request }: { request: { sessionId: string } }) {
+  const { sessionId } = request;
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const setOpen = useUiStore((s) => s.setTerminalSearchOpen);
+  const closeSearch = useUiStore((s) => s.closeTerminalSearch);
 
   useEffect(() => {
     inputRef.current?.focus();
-  }, []);
+    inputRef.current?.select();
+  }, [request]);
+
+  useEffect(() => () => terminalManager.clearSearch(sessionId), [sessionId]);
 
   const close = () => {
-    terminalManager.clearSearch(sessionId);
-    setOpen(false);
+    closeSearch();
     terminalManager.focus(sessionId);
   };
 
@@ -22,6 +25,7 @@ export function SearchBar({ sessionId }: { sessionId: string }) {
     <div className="absolute right-3 top-2 z-10 flex items-center gap-1 rounded-lg border border-border bg-raised px-2 py-1.5 shadow-glow">
       <input
         ref={inputRef}
+        aria-label="Search terminal"
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);
@@ -32,6 +36,7 @@ export function SearchBar({ sessionId }: { sessionId: string }) {
           }
         }}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
           if (e.key === "Enter" && query) {
             if (e.shiftKey) terminalManager.findPrevious(sessionId, query);
             else terminalManager.findNext(sessionId, query);

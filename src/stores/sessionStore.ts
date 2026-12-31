@@ -281,7 +281,7 @@ function makeCallbacks(set: SetFn, id: string) {
         useSessionStore.getState().activeSessionId === id &&
         ui.mainView === "terminal" &&
         !ui.newTabOpen &&
-        !ui.terminalSearchOpen &&
+        ui.terminalSearch?.sessionId !== id &&
         !ui.paletteOpen &&
         !ui.serialConnectOpen
       );
@@ -301,7 +301,7 @@ function makeCallbacks(set: SetFn, id: string) {
       set((state) => ({
         sessions: patchSession(state.sessions, id, { inputFailed: true }),
       })),
-    onSearchRequested: () => useUiStore.getState().setTerminalSearchOpen(true),
+    onSearchRequested: () => useUiStore.getState().openTerminalSearch(id),
     onSshAuthenticated: () =>
       set((state) => ({ sessions: patchSession(state.sessions, id, { status: "connected", connectionPrompt: undefined, connectionStage: "ready" }) })),
     // Only interactive credential prompts arrive here now; host-key trust is
@@ -671,7 +671,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setActiveTab: (tabId) => {
     if (!get().tabs.some((tab) => tab.id === tabId)) return;
     useUiStore.getState().closeNewTab();
-    useUiStore.getState().setTerminalSearchOpen(false);
+    useUiStore.getState().closeTerminalSearch();
     useUiStore.getState().showTerminal();
     set((state) => ({
       activeTabId: tabId,
@@ -689,9 +689,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         t.id === tabId ? { ...t, activePaneId: paneId } : t,
       );
       const activeSessionId = computeActiveSession(tabs, tabId);
-      if (activeSessionId !== state.activeSessionId) {
-        useUiStore.getState().setTerminalSearchOpen(false);
-      }
       return { tabs, activeTabId: tabId, activeSessionId };
     });
     const sessionId = computeActiveSession(get().tabs, tabId);
