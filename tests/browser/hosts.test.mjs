@@ -75,3 +75,67 @@ test("folder navigation clears the selection, including via a breadcrumb", async
     assert.equal(await selected.count(), 0);
   }
 });
+
+const focused = (page) => page.evaluate(() => document.activeElement.innerText);
+
+test("large host lists keep the last entry and keyboard actions within reach", async (t) => {
+  const hosts = savedHosts(2_500);
+  const page = await app.open(t, { hosts });
+  await connect(page, hosts[0]).waitFor();
+  assert.ok(await page.locator('[draggable="true"][aria-selected]').count() < 80);
+  await connect(page, hosts[0]).focus();
+  await page.keyboard.press("End");
+  assert.match(await focused(page), /Storage 02499/);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Favorite Storage 02499");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.getByRole("menuitem", { name: "Port forwarding" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "hidden" });
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Home");
+  assert.match(await focused(page), /Storage 00000/);
+  for (const [width, columns] of [[720, 1], [980, 2], [1510, 3]]) {
+    await page.setViewportSize({ width, height: 680 });
+    await page.keyboard.press("ArrowDown");
+    assert.match(await focused(page), new RegExp("Storage 0000" + columns));
+    await page.keyboard.press("PageDown");
+    assert.doesNotMatch(await focused(page), new RegExp("Storage 0000" + columns));
+    await page.keyboard.press("Home");
+  }
+  await page.getByLabel("Search hosts", { exact: true }).fill("label-2499");
+  await connect(page, hosts.at(-1)).waitFor();
+  assert.equal(await page.locator('[draggable="true"][aria-selected]').count(), 1);
+});
+
+test("scrolling keeps a focused card and a multi-host drag source mounted", async (t) => {
+  const hosts = savedHosts(1_200);
+  const page = await app.open(t, { hosts });
+  await connect(page, hosts[0]).click({ modifiers: ["ControlOrMeta"] });
+  const list = page.getByRole("list", { name: "Saved hosts" });
+  const scroll = (index) => list.evaluate((grid, index) => {
+    const body = grid.closest(".overflow-y-auto");
+    const top = grid.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    body.scrollTop += top + grid.scrollHeight * index / 1_200;
+  }, index);
+  await scroll(310);
+  const second = connect(page, hosts[312]);
+  await second.click({ modifiers: ["ControlOrMeta"] });
+  await second.focus();
+  await scroll(970);
+  await connect(page, hosts[972]).waitFor();
+  assert.match(await focused(page), /Storage 00312/);
+  await connect(page, hosts[972]).click({ modifiers: ["ControlOrMeta"] });
+  const drag = await page.evaluateHandle(() => new DataTransfer());
+  const source = list.locator('[aria-posinset="973"] [draggable]');
+  await source.dispatchEvent("dragstart", { dataTransfer: drag });
+  await scroll(14);
+  await connect(page, hosts[16]).waitFor();
+  assert.equal(await source.count(), 1);
+  assert.deepEqual(await drag.evaluate((data) => JSON.parse(data.getData("application/x-luma-hosts"))),
+    [hosts[0].id, hosts[312].id, hosts[972].id]);
+  await source.dispatchEvent("dragend", { dataTransfer: drag });
+  await drag.dispose();
+});

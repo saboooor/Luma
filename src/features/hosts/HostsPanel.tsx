@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type RefObject } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
@@ -39,6 +39,7 @@ import {
 import { cn } from "../../lib/utils";
 import { ContextMenu, type MenuAction } from "../../components/ContextMenu";
 import { deferredDialog } from "../../components/deferredDialog";
+import { HostGrid } from "./HostGrid";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { useUiStore } from "../../stores/uiStore";
 import { useTunnelStore } from "../../stores/tunnelStore";
@@ -72,7 +73,7 @@ function matchesQuery(host: Host, q: string): boolean {
   );
 }
 
-export function HostsPanel() {
+export function HostsPanel({ viewport }: { viewport: RefObject<HTMLDivElement | null> }) {
   const openSshSession = useSessionStore((s) => s.openSshSession);
   const invalidate = useInvalidateHosts();
   const queryClient = useQueryClient();
@@ -191,6 +192,7 @@ export function HostsPanel() {
   const openFolder = (id: string | null) => {
     clearSelection();
     setCurrentGroupId(id);
+    if (viewport.current) viewport.current.scrollTop = 0;
   };
 
   const startHostDrag = (event: React.DragEvent, host: Host) => {
@@ -228,6 +230,12 @@ export function HostsPanel() {
     onDragEnd: () => { setDraggingHostIds([]); setDropTargetId(undefined); },
   };
 
+  const cards = (items: Host[], label: string) => (
+    <HostGrid items={items} viewport={viewport} label={label} className="gap-3 md:grid-cols-2 xl:grid-cols-3">
+      {(host) => <HostRow host={host} {...rowProps} />}
+    </HostGrid>
+  );
+
   return (
     <div
       className="space-y-5"
@@ -242,6 +250,7 @@ export function HostsPanel() {
         onChange={(e) => {
           clearSelection();
           setQuery(e.target.value);
+          if (viewport.current) viewport.current.scrollTop = 0;
         }}
         placeholder="Search name, host, tag…"
         aria-label="Search hosts"
@@ -320,15 +329,9 @@ export function HostsPanel() {
           onImport={() => setImportOpen(true)}
         />
       ) : searching ? (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {filtered.length === 0 ? (
-            <p className="px-1 py-2 text-xs text-muted">No matching hosts.</p>
-          ) : (
-            filtered.map((host) => (
-              <HostRow key={host.id} host={host} {...rowProps} />
-            ))
-          )}
-        </div>
+        filtered.length === 0 ? (
+          <p className="px-1 py-2 text-xs text-muted">No matching hosts.</p>
+        ) : cards(filtered, "Matching hosts")
       ) : (
         <div className="space-y-6" onClick={(event) => { if (event.target === event.currentTarget) setSelectedHostIds(new Set()); }}>
           <nav className="flex items-center gap-1 text-sm text-muted" aria-label="Group path">
@@ -336,7 +339,16 @@ export function HostsPanel() {
             {breadcrumbs.map((group) => <span key={group.id} className="flex items-center gap-1"><ChevronRight size={13} /><button type="button" onClick={() => openFolder(group.id)} className="rounded-md px-2 py-1 hover:bg-raised hover:text-foreground">{group.name}</button></span>)}
           </nav>
           {childGroups.length > 0 && <section><h2 className="mb-3 text-sm font-semibold">Folders</h2><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{childGroups.map((group) => <FolderCard key={group.id} group={group} groups={allGroups} hosts={allHosts} active={dropTargetId === group.id} onOpen={() => openFolder(group.id)} onDragOver={(e) => { if (draggingHostIds.length) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropTargetId(group.id); } }} onDragLeave={() => setDropTargetId(undefined)} onDrop={(e) => dropHosts(e, group.id)} onRename={() => { setGroupDialogGroup(group); setGroupDialogOpen(true); }} onDelete={() => setDeletingGroup(group)} />)}</div></section>}
-          <Section title={currentGroup ? "Hosts in this folder and subfolders" : "All hosts"}>{visibleHosts.length ? visibleHosts.map((host) => <HostRow key={host.id} host={host} {...rowProps} />) : <p className="col-span-full rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted">This folder is empty. Drag hosts here to add them.</p>}</Section>
+          <section>
+            <h2 className="px-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
+              {currentGroup ? "Hosts in this folder and subfolders" : "All hosts"}
+            </h2>
+            {visibleHosts.length ? cards(visibleHosts, "Saved hosts") : (
+              <p className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted">
+                This folder is empty. Drag hosts here to add them.
+              </p>
+            )}
+          </section>
         </div>
       )}
 
@@ -435,26 +447,6 @@ function EmptyHosts({
   );
 }
 
-function Section({
-  title,
-  icon,
-  children,
-}: {
-  title: string;
-  icon?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <div>
-      <div className="flex items-center gap-1.5 px-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
-        {icon}
-        {title}
-      </div>
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{children}</div>
-    </div>
-  );
-}
-
 function groupPath(group: HostGroup, groups: HostGroup[]): HostGroup[] {
   const byId = new Map(groups.map((candidate) => [candidate.id, candidate]));
   const path: HostGroup[] = [];
@@ -504,7 +496,7 @@ function FolderCard({ group, groups, hosts, active, onOpen, onRename, onDelete, 
   ];
   return (
     <ContextMenu actions={folderActions}>
-    <div {...dropProps} className={cn("group/folder flex items-center gap-3 rounded-xl bg-raised px-4 py-3 transition-all hover:ring-1 hover:ring-accent", active && "ring-2 ring-accent bg-accent/10")}>
+    <div {...dropProps} className={cn("group/folder flex items-center gap-3 rounded-xl bg-raised px-4 py-3 transition hover:ring-1 hover:ring-accent", active && "ring-2 ring-accent bg-accent/10")}>
       <button type="button" onClick={onOpen} onDoubleClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent/20 text-accent"><Folder size={19} fill="currentColor" /></span>
         <span className="min-w-0"><span className="block truncate text-sm font-semibold text-foreground">{group.name}</span><span className="block text-xs text-muted">{containedHosts} host{containedHosts === 1 ? "" : "s"}{subgroups > 0 ? ` · ${subgroups} folder${subgroups === 1 ? "" : "s"}` : ""}</span></span>
@@ -514,7 +506,7 @@ function FolderCard({ group, groups, hosts, active, onOpen, onRename, onDelete, 
         <button
           type="button"
           aria-label={`${group.name} folder actions`}
-          className="invisible rounded p-1 text-muted hover:text-foreground group-hover/folder:visible"
+          className="invisible rounded p-1 text-muted hover:text-foreground group-hover/folder:visible group-focus-within/folder:visible [@media(hover:none)]:visible"
         >
           <MoreHorizontal size={15} />
         </button>
@@ -570,7 +562,7 @@ function HostRow({
   ];
   return (
     <ContextMenu actions={hostActions}>
-    <div draggable onDragStart={(event) => onDragStart(event, host)} onDragEnd={onDragEnd} onClick={(event) => { if ((event.target as HTMLElement).closest("button")) return; onSelect(host, event.ctrlKey || event.metaKey); }} aria-selected={selected} className={cn("group/row flex min-h-[62px] cursor-grab items-center gap-2 rounded-xl bg-raised px-3 py-2 text-sm text-muted transition-all hover:ring-1 hover:ring-accent hover:text-foreground active:cursor-grabbing", selected && "ring-2 ring-accent bg-accent/10")}>
+    <div draggable onDragStart={(event) => onDragStart(event, host)} onDragEnd={onDragEnd} onClick={(event) => { if ((event.target as HTMLElement).closest("button")) return; onSelect(host, event.ctrlKey || event.metaKey); }} aria-selected={selected} className={cn("group/row flex min-h-[62px] cursor-grab items-center gap-2 rounded-xl bg-raised px-3 py-2 text-sm text-muted transition hover:ring-1 hover:ring-accent hover:text-foreground active:cursor-grabbing", selected && "ring-2 ring-accent bg-accent/10")}>
       <button
         type="button"
         onClick={(event) => {
@@ -609,7 +601,7 @@ function HostRow({
           "shrink-0 rounded p-0.5",
           host.favorite
             ? "text-accent"
-            : "invisible text-muted hover:text-foreground group-hover/row:visible",
+            : "invisible text-muted hover:text-foreground group-hover/row:visible group-focus-within/row:visible [@media(hover:none)]:visible",
         )}
       >
         <Star size={13} fill={host.favorite ? "currentColor" : "none"} />
@@ -620,7 +612,7 @@ function HostRow({
           <button
             type="button"
             aria-label={`${host.name} actions`}
-            className="invisible shrink-0 rounded p-0.5 text-muted hover:text-foreground group-hover/row:visible"
+            className="invisible shrink-0 rounded p-0.5 text-muted hover:text-foreground group-hover/row:visible group-focus-within/row:visible [@media(hover:none)]:visible"
           >
             <MoreHorizontal size={14} />
           </button>
